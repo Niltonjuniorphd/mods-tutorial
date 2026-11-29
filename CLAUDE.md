@@ -29,7 +29,10 @@ claude --plugin-dir mods/<nome>        # abre uma sessão com o mod (recarrega a
 ## Como trabalhar aqui
 
 - Para escrever ou depurar um mod, use a skill `plugin-authoring`. Ela traz os tipos da API (`claude-code.d.ts`) e os exemplos. Não invente nomes de eventos nem métodos de `$`: confira nos tipos.
-- Durante a sessão, a skill carrega os mods a partir da pasta de dev-mods da sessão. Copie o resultado validado para `mods/<nome>/`.
+- Na máquina de desenvolvimento, este repositório está adicionado como marketplace local (`claude plugin marketplace add .`, nome `mods-tutorial`). `status-sessao@mods-tutorial` e `arvore-arquivos@mods-tutorial` estão instalados a partir dele, e `claude plugin list` mostra "Read from: .../mods/<nome>". Não existe cópia em cache.
+- Para mudar um mod já instalado, edite `mods/<nome>/` direto, rode `claude plugin validate mods/<nome>` e peça para a pessoa usuária digitar `/reload-plugins` (o Claude não consegue rodar esse comando). Não copie um mod instalado para a pasta de dev-mods da sessão: ele carregaria duas vezes (botões e comandos em dobro, dois módulos no mesmo `$.state`).
+- Um mod novo pode nascer na pasta de dev-mods da sessão, onde a skill `plugin-authoring` o carrega. Depois de validado, mova-o para `mods/<nome>/`, apague a cópia em dev-mods, adicione a entrada em `.claude-plugin/marketplace.json` e instale uma vez com `/plugin install <nome>@mods-tutorial`. A partir daí vale o fluxo do item anterior.
+- Subir `version` no `plugin.json` não é necessário para testar localmente. Faça isso ao publicar uma versão nova no GitHub.
 - APIs usadas até agora:
   - `status-sessao`: `$.session.usage()`, o evento `session.measure` e `$.ui.status()`.
   - `arvore-arquivos`: `atom`/`read`/`update` com o contrato em `types/index.d.ts`, `ui.render` em `SessionMode` (botão: o único lugar abaixo do prompt que aceita `Button`; `StatusLine` e `BesidePrompt` recusam) e `Pane` (painel), `$.ui.open`/`$.ui.close`, `$.fs.list`, `$.process.run` (git status para .gitignore e cores), `$.prompt.fill` (citar arquivo com @), `Shaped<T>` + `{ shape }` no átomo que mudou de forma, `$.command.register` + `command.run`, `ui.close` (com `.catch`) e `turn.complete`.
