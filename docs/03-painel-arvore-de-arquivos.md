@@ -7,16 +7,25 @@ Neste capítulo você vai construir o mod [`arvore-arquivos`](../mods/arvore-arq
 
 ```
 mods-tutorial/
-├── docs/
+├── ▾ docs/
 │   ├── 01-anatomia-de-um-mod.md
 │   └── ...
-├── mods/
-│   ├── arvore-arquivos/
-│   └── status-sessao/
+├── ▸ mods/ •
 ├── CLAUDE.md
 └── README.md
+
+pasta: abre/fecha · arquivo: cita no prompt
+modificado · novo
+
 [Atualizar]
 ```
+
+No painel:
+
+- **clicar numa pasta** abre (`▾`) ou fecha (`▸`) a pasta. Todas começam fechadas;
+- **clicar num arquivo** escreve `@caminho/do/arquivo` no prompt, para você pedir algo ao Claude sobre ele;
+- o que o **`.gitignore`** ignora não aparece;
+- as **cores do git** marcam os arquivos: amarelo para modificado e verde para novo. Uma pasta com mudanças dentro ganha um `•` amarelo, mesmo fechada.
 
 O comando `/arvore` também abre e fecha o painel.
 
@@ -27,12 +36,14 @@ O comando `/arvore` também abre e fecha o painel.
 | Novidade | Para quê |
 |----------|----------|
 | `register.tsx` (com **x**) | o arquivo usa JSX (`<Box>`, `<Text>`) para desenhar |
-| `tests/botao.test.tsx` | um teste que aperta o botão sem abrir o Claude Code |
+| `tests/*.test.tsx` | testes que apertam botões sem abrir o Claude Code |
 | `types/index.d.ts` | declara os valores que o mod guarda em `$.state` |
 | `atom`, `read`, `update` | guardar valores e redesenhar a tela quando eles mudam |
 | `ui.render` | desenhar o botão (`SessionMode`) e o painel (`Pane`) |
 | `$.ui.open` / `$.ui.close` | abrir e fechar o painel |
 | `$.fs.list` | listar o conteúdo de uma pasta |
+| `$.process.run` | rodar o `git` para saber o que está ignorado ou mudou |
+| `$.prompt.fill` | escrever no prompt |
 | `$.command.register` | criar o comando `/arvore` |
 
 ## Passo 1: as pastas
@@ -45,7 +56,8 @@ mods/arvore-arquivos/
 │   ├── hooks.json
 │   └── register.tsx
 ├── tests/
-│   └── botao.test.tsx
+│   ├── botao.test.tsx
+│   └── painel.test.tsx
 ├── types/
 │   └── index.d.ts
 └── tsconfig.json
@@ -58,9 +70,9 @@ O `tsconfig.json` (uma linha, `"extends": "./.claude-plugin/types/tsconfig.json"
 ```json
 {
   "name": "arvore-arquivos",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
-  "description": "Um botão azul abaixo do prompt abre um painel à direita com a árvore de arquivos do projeto.",
+  "description": "Um botão azul abaixo do prompt abre um painel à direita com a árvore de arquivos do projeto: pastas que abrem e fecham, cores do git e arquivos que se citam no prompt.",
   "types": "./types/index.d.ts"
 }
 ```
@@ -78,25 +90,43 @@ O campo novo é `types`: ele aponta para o contrato de estado (passo 4). O `lice
 `types/index.d.ts`:
 
 ```ts
-export type Linha = { prefixo: string; nome: string; ehPasta: boolean }
+// O que o git diz de um item: modificado, novo (ainda fora do git)
+// ou, numa pasta, que há mudança em algum arquivo dentro dela.
+export type Git = 'modificado' | 'novo' | 'mudou-dentro'
+
+export type Linha = {
+  prefixo: string      // os traços da árvore: "│   ├── "
+  nome: string         // só o nome: "register.tsx"
+  caminho: string      // relativo à raiz: "hooks/register.tsx"
+  ehPasta: boolean
+  estaAberta: boolean  // só conta nas pastas
+  git?: Git
+}
 
 declare module 'claude-code' {
   interface PluginState {
     'arvore-arquivos': {
       estaAberto: boolean
       raiz: string
-      linhas: Linha[]
+      abertas: string[]       // caminhos das pastas expandidas
+      linhas: Shaped<Linha[]> // Shaped: a forma de Linha mudou desde a 0.2.0
     }
   }
 }
 ```
 
-O mod guarda três valores: se o painel está aberto, qual é a pasta raiz e as linhas da árvore. O `claude plugin validate` confere que o código só lê e escreve as chaves declaradas aqui.
+O mod guarda quatro valores: se o painel está aberto, qual é a pasta raiz, quais pastas estão expandidas e as linhas da árvore. O `claude plugin validate` confere que o código só lê e escreve as chaves declaradas aqui.
 
 ### Por que guardar em `$.state`, e não numa variável?
 
 1. **Redesenho automático.** Um hook de desenho que leu um valor com `read()` roda de novo sozinho quando outro código muda esse valor com `update()`. É assim que o botão troca de texto e o painel mostra a árvore nova.
-2. **Sobrevive à recarga.** Quando você salva o arquivo, o mod recarrega e as variáveis comuns voltam ao valor inicial. O que está em `$.state` continua.
+2. **Sobrevive à recarga.** Quando você salva o arquivo, o mod recarrega e as variáveis comuns voltam ao valor inicial. O que está em `$.state` continua. Por isso as pastas que você abriu continuam abertas depois de salvar.
+
+### Por que `Shaped<...>`?
+
+O valor guardado sobrevive à recarga, e isso tem um efeito colateral: o código novo encontra o valor que o código antigo guardou. Na versão 0.2.0, uma `Linha` não tinha `caminho`. Se a sessão estava com o painel aberto na 0.2.0 e o mod recarrega como 0.3.0, o painel receberia linhas sem `caminho`, e os botões de arquivo citariam `@undefined`.
+
+`Shaped<Linha[]>` no contrato, junto com `{ shape: 'linhas-2' }` no átomo (passo 5a), põe uma etiqueta no valor gravado. Um valor gravado com outra etiqueta, ou sem etiqueta, é lido como o valor inicial (`[]`). Quando mudar a forma de `Linha` de novo, troque a etiqueta para `'linhas-3'`.
 
 ## Passo 5: o código
 
@@ -107,37 +137,114 @@ O arquivo completo está em [`hooks/register.tsx`](../mods/arvore-arquivos/hooks
 ```ts
 const estaAberto = atom({ plugin: 'arvore-arquivos', key: 'estaAberto' } as const, false)
 const raiz = atom({ plugin: 'arvore-arquivos', key: 'raiz' } as const, '')
-const linhas = atom({ plugin: 'arvore-arquivos', key: 'linhas' } as const, [])
+const abertas = atom({ plugin: 'arvore-arquivos', key: 'abertas' } as const, [])
+// shape: uma lista guardada pela 0.2.0 (sem `caminho`) é lida como [] e não quebra o desenho.
+const linhas = atom({ plugin: 'arvore-arquivos', key: 'linhas' } as const, [], { shape: 'linhas-2' })
 ```
 
 Um átomo é o endereço de um valor (`plugin` + `key`, as mesmas chaves do contrato) com o valor inicial dele.
 
-### 5b. Montar a árvore
+### 5b. Perguntar ao git
+
+Para respeitar o `.gitignore`, o mod não lê o arquivo. Ler o `.gitignore` direito daria trabalho: há um em cada pasta, as regras têm `*`, `**` e `!`, e ainda existe o `.git/info/exclude` e o ignore global. Em vez disso, o mod pergunta ao próprio git, que já faz tudo isso. Com uma única chamada, ele descobre o que está ignorado, o que foi modificado e o que é novo:
 
 ```ts
-async function montarArvore($, pasta, prefixo = '', nivel = 0) {
-  if (nivel >= PROFUNDIDADE) return []
-  const itens = (await $.fs.list(pasta))
-    .filter(item => !IGNORAR.has(item.name))
+async function lerGit($, pasta) {
+  const topo = await $.process.run(['git', 'rev-parse', '--show-toplevel'], { cwd: pasta })
+  if (topo.exitCode !== 0) return undefined   // não é um repositório git
+  const raizGit = topo.stdout.trim()
+
+  const status = await $.process.run(['git', 'status', '--porcelain', '-z', '--ignored'], { cwd: pasta })
+  // ...
+}
+```
+
+- **`$.process.run(argv, { cwd })`** roda um programa e espera ele terminar. A resposta traz `exitCode`, `stdout` e `stderr`. O programa e os argumentos vão numa lista (`argv`), sem shell no meio. Por isso um nome de pasta com espaço não quebra nada.
+- **`git rev-parse --show-toplevel`** diz onde fica a raiz do repositório. Os caminhos do `git status` são relativos a ela, não à pasta da sessão. Se o comando falhar (`exitCode` diferente de 0), a pasta não é um repositório. Nesse caso o mod devolve `undefined` e o painel mostra tudo, menos `.git` e `node_modules`.
+- **`git status --porcelain -z --ignored`** devolve uma linha por item, no formato `XY caminho`, separadas por `\0`:
+
+  | `XY` | Significa | No painel |
+  |------|-----------|-----------|
+  | `!!` | ignorado pelo `.gitignore` | some |
+  | `??` | novo, ainda fora do git | verde |
+  | `A ` | novo, já no `git add` | verde |
+  | ` M`, `M `, `MM`... | modificado | amarelo |
+
+  O `-z` (separar por `\0` em vez de quebra de linha) faz o git escrever os caminhos sem aspas nem escapes, mesmo os que têm espaço ou acento.
+
+A segunda metade da função percorre essas linhas:
+
+```ts
+for (let i = 0; i < itens.length; i++) {
+  const item = itens[i]
+  if (!item) continue
+  const xy = item.slice(0, 2)
+  const absoluto = `${raizGit}/${item.slice(3).replace(/\/$/, '')}`
+  if (xy[0] === 'R' || xy[0] === 'C') i++ // renomeado/copiado: o item seguinte é o nome antigo
+
+  if (xy === '!!') {
+    ignorados.add(absoluto)
+    continue
+  }
+  estados.set(absoluto, xy === '??' || xy[0] === 'A' ? 'novo' : 'modificado')
+
+  // Marca as pastas acima, para a mudança aparecer mesmo com elas recolhidas.
+  for (let pai = absoluto.slice(0, absoluto.lastIndexOf('/')); pai.length > raizGit.length; pai = pai.slice(0, pai.lastIndexOf('/'))) {
+    if (!estados.has(pai)) estados.set(pai, 'mudou-dentro')
+  }
+}
+```
+
+- Pastas inteiras ignoradas ou novas vêm com `/` no fim (`dist/`), que o `.replace(/\/$/, '')` tira.
+- Um arquivo renomeado ocupa dois itens: o nome novo e, logo depois, o antigo. O `i++` pula o antigo.
+- O laço de dentro sobe de pasta em pasta até a raiz e marca cada uma como `mudou-dentro`. É ele que põe o `•` em `mods/` quando você mexe em `mods/arvore-arquivos/hooks/register.tsx`.
+
+### 5c. Montar a árvore
+
+```ts
+async function montarArvore($, ctx, relativa = '', prefixo = '', herdado?) {
+  const absoluta = relativa ? `${ctx.raiz}/${relativa}` : ctx.raiz
+  const itens = (await $.fs.list(absoluta))
+    .filter(item => !IGNORAR.has(item.name) && !ctx.git?.ignorados.has(`${absoluta}/${item.name}`))
     .sort(/* pastas primeiro, depois ordem alfabética */)
-  // para cada item: uma linha com ├── ou └──, e se for pasta, chama a si mesma
+
+  for (const [i, item] of itens.entries()) {
+    const caminho = relativa ? `${relativa}/${item.name}` : item.name
+    const estaAberta = ehPasta && ctx.abertas.has(caminho)
+    // Dentro de uma pasta nova, tudo é novo: o git lista só a pasta.
+    const git = herdado ?? ctx.git?.estados.get(`${absoluta}/${item.name}`)
+    // uma linha com ├── ou └──; se a pasta está aberta, chama a si mesma
+  }
 }
 ```
 
 - `$.fs.list(pasta)` devolve `{ name, kind, ... }` para cada item. `kind` vale `'file'`, `'dir'` ou `'other'`.
-- A função é **recursiva**: para cada pasta, ela chama a si mesma com um prefixo maior (`│   ` ou `    `). Isso desenha as linhas verticais da árvore.
-- `PROFUNDIDADE = 4` limita até onde ela desce, e `IGNORAR` pula `.git` e `node_modules`.
+- A função é **recursiva**: para cada pasta **aberta**, ela chama a si mesma com um prefixo maior (`│   ` ou `    `). Isso desenha as linhas verticais da árvore. Uma pasta fechada não é lida do disco, então um projeto grande não pesa.
+- O `ctx` (contexto) junta o que vale para a árvore inteira: a raiz, as pastas abertas (um `Set`, para consultar rápido) e a resposta do git.
+- `herdado` passa `'novo'` para tudo o que está dentro de uma pasta nova. O git lista a pasta (`?? src/nova/`), mas não os arquivos dela.
+- `IGNORAR` continua pulando `.git` e `node_modules`, inclusive fora de um repositório git.
 
-O módulo não tem acesso ao `fs` do Node.js. Arquivos e pastas são lidos pelo `$.fs`.
+O módulo não tem acesso ao `fs` nem ao `child_process` do Node.js. Arquivos são lidos pelo `$.fs`, e programas rodam pelo `$.process`.
 
-### 5c. Abrir, fechar e atualizar
+### 5d. Abrir, fechar, atualizar e as ações do painel
 
 ```ts
 async function atualizar($) {
   const pasta = await $.session.cwd()
-  const novas = await montarArvore($, pasta)
+  const ctx = { raiz: pasta, abertas: new Set(await read($, abertas)), git: await lerGit($, pasta) }
+  const novas = await montarArvore($, ctx)
   await update($, raiz, () => pasta)
   await update($, linhas, () => novas)
+}
+
+async function alternarPasta($, caminho) {
+  await update($, abertas, lista => (lista.includes(caminho) ? lista.filter(c => c !== caminho) : [...lista, caminho]))
+  await atualizar($)
+}
+
+async function mencionar($, caminho) {
+  const mencao = caminho.includes(' ') ? `@"${caminho}"` : `@${caminho}`
+  await $.prompt.fill({ text: `${mencao} `, mode: 'insert' })
 }
 
 async function abrir($) {
@@ -152,9 +259,11 @@ async function fechar($) {
 }
 ```
 
-`$.ui.open` só *pede* o painel. Quem desenha o conteúdo é o hook do passo 5e. Os dois se encontram pelo `id`.
+- `$.ui.open` só *pede* o painel. Quem desenha o conteúdo é o hook do passo 5f. Os dois se encontram pelo `id`.
+- **`alternarPasta`** tira o caminho da lista `abertas` se ele estava lá, ou põe se não estava, e monta a árvore de novo. Fechar uma pasta não tira as subpastas da lista. Por isso, quando você a reabre, as subpastas que estavam abertas voltam abertas.
+- **`mencionar`** usa `$.prompt.fill` para escrever no prompt. `mode: 'insert'` põe o texto onde está o cursor e mantém o que você já digitou. Os outros modos são `'replace'` (troca tudo) e `'append'` (põe no fim). O `@caminho` é a mesma menção que você digitaria à mão: ao enviar, o Claude lê o arquivo. Um caminho com espaço vai entre aspas.
 
-### 5d. O botão
+### 5e. O botão
 
 ```tsx
 on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
@@ -192,22 +301,36 @@ Se você tentar pôr um `Button` num lugar que não aceita, o Claude Code pula o
 - Os elementos (`Box`, `Button`, `Text`) **não são globais**. Eles vêm de `$.ui.resolve(e)`, porque cada superfície (terminal, desktop, ...) tem os seus.
 - Clique na etiqueta para abrir ou fechar o painel.
 
-### 5e. O painel
+### 5f. O painel
 
 ```tsx
-on('ui.render', { component: 'Pane', requestId: PAINEL }, async ($, e) => {
-  const { Box, Button, Text } = $.ui.resolve(e)
-  const pasta = await read($, raiz)
-  const lista = await read($, linhas)
-  // ...desenha o nome da raiz, uma <Text> por linha e o botão Atualizar
-})
+{lista.map(l => (
+  <Box>
+    <Text dimColor>{l.prefixo}</Text>
+    {l.ehPasta ? (
+      <Button key={`pasta:${l.caminho}`} plain onPress={() => alternarPasta($, l.caminho)}>
+        <Text bold color={l.git === 'novo' ? 'green' : 'blue'}>
+          {l.estaAberta ? '▾ ' : '▸ '}{l.nome}/
+        </Text>
+        {l.git === 'mudou-dentro' && <Text color="yellow"> •</Text>}
+      </Button>
+    ) : (
+      <Button key={`arquivo:${l.caminho}`} plain onPress={() => mencionar($, l.caminho)}>
+        <Text color={l.git ? COR[l.git] : undefined}>{l.nome}</Text>
+      </Button>
+    )}
+  </Box>
+))}
 ```
 
 - `requestId: PAINEL` faz o hook desenhar só o painel com esse `id`.
-- As pastas aparecem em negrito e azul, e os traços da árvore em cinza (`dimColor`).
+- Cada linha é um `<Box>` (lado a lado, por padrão) com os traços da árvore em cinza (`dimColor`) e um **botão** com o nome.
+- **Cada botão precisa de um `key` só dele.** É o endereço que o terminal usa para achar o botão depois de redesenhar. O caminho já é único, e os prefixos `pasta:` e `arquivo:` evitam que um arquivo e o botão `atualizar` tenham o mesmo endereço.
+- Um `Button` aceita como filhos só texto e `<Text>`. Por isso o `•` é um segundo `<Text>`, e não um `<Box>`.
+- `COR` traduz o estado do git numa cor: `{ modificado: 'yellow', novo: 'green', 'mudou-dentro': 'yellow' }`.
 - O botão `Atualizar` tem `hotkey="r"`: com o painel em foco, a tecla `r` aperta o botão.
 
-### 5f. Manter tudo em dia
+### 5g. Manter tudo em dia
 
 ```ts
 on('ui.close', async ($, e, next) => {
@@ -223,9 +346,9 @@ on('turn.complete', async ($, e, next) => {
 
 - **`ui.close`** roda sempre que o painel fecha, inclusive pelo X do próprio painel, que não passa pelo `fechar()`. Assim o botão sabe que deve voltar a `≡ arquivos`.
 - O **`.catch`** é uma rede de segurança. Se o hook der erro, `next(e)` deixa o painel fechar mesmo assim. O `validate` avisa (`gating hook without .catch`) quando um hook que pode bloquear uma ação não tem essa rede.
-- **`turn.complete`** roda no fim de cada resposta do Claude. Ele pode ter criado ou apagado arquivos, então o mod relê a árvore.
+- **`turn.complete`** roda no fim de cada resposta do Claude. Ele pode ter criado, apagado ou mudado arquivos, então o mod relê a árvore e pergunta ao git de novo. As cores se atualizam sozinhas.
 
-### 5g. O comando `/arvore`
+### 5h. O comando `/arvore`
 
 ```ts
 on('session.start', async ($, e, next) => {
@@ -255,8 +378,11 @@ O `validate` deve listar, entre outras linhas:
 
 ```
 ./register.tsx hooks: session.start, command.run{command=arvore}, ui.render{component=SessionMode}, ui.render{component=Pane, requestId=arvore} ..., ui.close, turn.complete
-./register.tsx state writes: arvore-arquivos.estaAberto, arvore-arquivos.linhas, arvore-arquivos.raiz
+./register.tsx calls: $.command.register, $.fs.list (via montarArvore), $.process.run (via lerGit), $.prompt.fill (via mencionar), ...
+./register.tsx state writes: arvore-arquivos.abertas, arvore-arquivos.estaAberto, arvore-arquivos.linhas, arvore-arquivos.raiz
 ```
+
+A linha `calls` mostra o que o mod faz fora dele. É por ela que alguém que vai instalar o mod vê, sem ler o código, que ele roda programas (`$.process.run`) e escreve no prompt (`$.prompt.fill`).
 
 ### Testar o botão sem abrir o Claude Code
 
@@ -275,6 +401,7 @@ const BOTAO = {
 test('o botão abre e fecha o painel', async ($, on) => {
   // No teste não há disco: respondemos as chamadas que o mod faz com dados de mentira.
   on('session.cwd', () => ({ value: '/projeto' }))
+  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('fs.list', () => ({ value: [{ name: 'README.md', kind: 'file', size: 10, mtimeMs: 0, isLink: false }] }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.close', () => ({ value: undefined }))
@@ -293,7 +420,52 @@ test('o botão abre e fecha o painel', async ($, on) => {
 
 - `$.ui.mount(...)` desenha um lugar da tela (aqui o `SessionMode`) só com o seu mod.
 - `ui.press({ key })` aperta o botão pelo `key` dele, e `ui.find({ key })` devolve o que está desenhado.
-- O teste não tem disco nem tela de verdade. Por isso, cada chamada que o mod faz ao `$` (`session.cwd`, `fs.list`, `ui.open`, `ui.close`) precisa de uma resposta falsa com `on(...)` devolvendo `{ value }`. Sem ela, o teste falha com `no implementation for ui.open`.
+- O teste não tem disco nem tela de verdade. Por isso, cada chamada que o mod faz ao `$` (`session.cwd`, `process.run`, `fs.list`, `ui.open`, `ui.close`) precisa de uma resposta falsa com `on(...)` devolvendo `{ value }`. Sem ela, o teste falha com `no implementation for ui.open`.
+- Aqui o `process.run` responde `exitCode: 128`, que é o que o git devolve fora de um repositório. Assim o teste do botão não depende do git.
+
+> Foi esse teste que mostrou por que `fechar()` também faz `update($, estaAberto, () => false)`. Quando o `$.ui.close` é respondido por outra coisa (aqui, o teste), o evento `ui.close` não chega ao mod, e o botão ficaria preso em `✕`. Gravar o estado no próprio `fechar()` não depende disso.
+
+### Testar o painel com um projeto de mentira
+
+`tests/painel.test.tsx` monta um projeto falso: um disco (`DISCO`, uma lista de itens por pasta) e a saída que o `git status` daria (`GIT_STATUS`):
+
+```tsx
+const DISCO: Record<string, FsEntry[]> = {
+  '/projeto': [pasta('src'), pasta('dist'), arquivo('README.md'), arquivo('.env')],
+  '/projeto/src': [arquivo('app.ts'), arquivo('novo.ts')],
+}
+const GIT_STATUS = [' M src/app.ts', '?? src/novo.ts', '!! dist/', '!! .env', ''].join('\0')
+```
+
+A resposta falsa do `process.run` olha o `argv` para saber qual comando o mod rodou:
+
+```tsx
+on('process.run', (_, e) => {
+  const saida = e.argv[1] === 'rev-parse' ? '/projeto\n' : GIT_STATUS
+  return { value: { exitCode: 0, stdout: saida, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+})
+```
+
+Os testes então montam o painel (`component: 'Pane', requestId: 'arvore'`) e apertam os botões pelo `key`:
+
+```tsx
+await ui.press({ key: 'pasta:src' })
+expect((await ui.find({ key: 'pasta:src' }))?.text).toBe('▾ src/ •')
+expect(await ui.find({ key: 'arquivo:src/app.ts' })).toBeDefined()
+```
+
+Para o `prompt.fill`, a resposta falsa guarda o que o mod escreveu, e o teste confere:
+
+```tsx
+const escrito: string[] = []
+on('prompt.fill', (_, e) => {
+  escrito.push(e.text)
+  return { isFilled: true, text: e.text, cursor: e.text.length }
+})
+// ...
+await ui.press({ key: 'arquivo:src/app.ts' })
+expect(escrito).toEqual(['@src/app.ts '])
+```
 
 Rode os testes com:
 
@@ -302,17 +474,24 @@ claude plugin test mods/arvore-arquivos
 ```
 
 ```
+tests/botao.test.tsx:
 (pass) o botão abre e fecha o painel
 (pass) os modos do Claude Code continuam aparecendo
-```
 
-> Foi esse teste que mostrou por que `fechar()` também faz `update($, estaAberto, () => false)`. Quando o `$.ui.close` é respondido por outra coisa (aqui, o teste), o evento `ui.close` não chega ao mod, e o botão ficaria preso em `✕`. Gravar o estado no próprio `fechar()` não depende disso.
+tests/painel.test.tsx:
+(pass) esconde o que o .gitignore ignora e marca a pasta com mudanças
+(pass) clicar numa pasta abre e fecha
+(pass) clicar num arquivo escreve @caminho no prompt
+(pass) fora de um repositório git, mostra tudo menos .git e node_modules
+```
 
 ## Para experimentar
 
 - Troque o fundo `blue` por `magenta`, ou tire o `backgroundColor` e deixe só `color="blue"` para um botão mais discreto.
-- Mude `PROFUNDIDADE` para `2` e salve: o mod recarrega e a árvore fica mais curta.
 - Coloque `'docs'` em `IGNORAR` para esconder a pasta do tutorial.
+- Troque `mode: 'insert'` por `'replace'` em `mencionar` e veja o prompt ser trocado inteiro.
+- Deixe as pastas da raiz abertas desde o início: no átomo `abertas`, troque `[]` por `['docs', 'mods']`.
 - Mostre o tamanho de cada arquivo: `$.fs.list` já traz `size` em bytes.
+- Pinte os arquivos apagados: o git os marca com `D`, mas eles não estão mais no disco. Como fazer o painel mostrá-los riscados (`strikethrough`)?
 
 Próximo: [4. Distribuir um mod pelo GitHub](04-distribuir-no-github.md).

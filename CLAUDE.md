@@ -32,12 +32,12 @@ claude --plugin-dir mods/<nome>        # abre uma sessão com o mod (recarrega a
 - Durante a sessão, a skill carrega os mods a partir da pasta de dev-mods da sessão. Copie o resultado validado para `mods/<nome>/`.
 - APIs usadas até agora:
   - `status-sessao`: `$.session.usage()`, o evento `session.measure` e `$.ui.status()`.
-  - `arvore-arquivos`: `atom`/`read`/`update` com o contrato em `types/index.d.ts`, `ui.render` em `SessionMode` (botão: o único lugar abaixo do prompt que aceita `Button`; `StatusLine` e `BesidePrompt` recusam) e `Pane` (painel), `$.ui.open`/`$.ui.close`, `$.fs.list`, `$.command.register` + `command.run`, `ui.close` (com `.catch`) e `turn.complete`.
+  - `arvore-arquivos`: `atom`/`read`/`update` com o contrato em `types/index.d.ts`, `ui.render` em `SessionMode` (botão: o único lugar abaixo do prompt que aceita `Button`; `StatusLine` e `BesidePrompt` recusam) e `Pane` (painel), `$.ui.open`/`$.ui.close`, `$.fs.list`, `$.process.run` (git status para .gitignore e cores), `$.prompt.fill` (citar arquivo com @), `Shaped<T>` + `{ shape }` no átomo que mudou de forma, `$.command.register` + `command.run`, `ui.close` (com `.catch`) e `turn.complete`.
 - Ao mudar o código de um mod, rode o `claude plugin validate` e confira se as saídas citadas no capítulo continuam iguais.
 
 ## Roteiro
 
 1. Anatomia de um mod: pronto.
 2. `status-sessao`: dois indicadores abaixo do prompt (uso da janela de 5h e uso da janela de contexto). Pronto.
-3. `arvore-arquivos`: botão azul abaixo do prompt, à direita, + `/arvore` que abrem um painel com a árvore de arquivos. Pronto.
+3. `arvore-arquivos`: botão azul abaixo do prompt, à direita, + `/arvore` que abrem um painel com a árvore de arquivos (0.3.0: pastas que abrem e fecham, .gitignore, cores do git, clique cita o arquivo no prompt). Pronto.
 4. Distribuição via GitHub: `.claude-plugin/marketplace.json` + `/plugin install <mod> --marketplace Niltonjuniorphd/mods-tutorial`. Pronto e publicado em https://github.com/Niltonjuniorphd/mods-tutorial (público).
