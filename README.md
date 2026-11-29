@@ -46,3 +46,7 @@ Digite no prompt de uma sessão do Claude Code no terminal:
 ```
 
 Responda `y` para adicionar o marketplace e aperte Enter para o escopo **user**. Num shell, use `claude plugin install <mod> --marketplace Niltonjuniorphd/mods-tutorial`.
+
+## Licença
+
+[MIT](LICENSE).

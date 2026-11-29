@@ -23,6 +23,7 @@ mkdir -p mods/status-sessao/.claude-plugin mods/status-sessao/hooks
 {
   "name": "status-sessao",
   "version": "0.1.0",
+  "license": "MIT",
   "description": "Mostra abaixo do prompt o uso da sessão (limite de 5h) e o uso da janela de contexto."
 }
 ```

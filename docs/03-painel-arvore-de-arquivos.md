@@ -53,12 +53,13 @@ mods/arvore-arquivos/
 {
   "name": "arvore-arquivos",
   "version": "0.1.0",
+  "license": "MIT",
   "description": "Um botão acima do prompt abre um painel à direita com a árvore de arquivos do projeto.",
   "types": "./types/index.d.ts"
 }
 ```
 
-O campo novo é `types`: ele aponta para o contrato de estado (passo 4).
+O campo novo é `types`: ele aponta para o contrato de estado (passo 4). O `license` diz sob qual licença o mod é distribuído (o texto completo está no [`LICENSE`](../LICENSE) da raiz).
 
 ## Passo 3: o ponto de entrada
 
