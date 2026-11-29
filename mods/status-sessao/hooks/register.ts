@@ -107,11 +107,13 @@ export const register: Register = on => {
 
   // A linha de dicas abaixo do prompt ("? for shortcuts", o modo de permissão...).
   // 'tail' acrescenta texto no fim dela, na mesma linha, sem apagar o que o motor desenha.
+  // Se outro mod já pôs um 'tail', os indicadores vão depois dele em vez de apagá-lo.
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
     const t = await read($, texto)
     if (!t) return next(e)
     const tarefa = indicadorTarefa(await read($, custo), await read($, custoInicio))
     const c = indicadorCache(await read($, cache), await read($, gravado))
-    return next({ ...e, props: { ...e.props, tail: `${t} | ${tarefa} | ${c}` } })
+    const nosso = `${t} | ${tarefa} | ${c}`
+    return next({ ...e, props: { ...e.props, tail: e.props.tail ? `${e.props.tail} | ${nosso}` : nosso } })
   })
 }

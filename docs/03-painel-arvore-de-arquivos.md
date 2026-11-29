@@ -41,6 +41,7 @@ O comando `/arvore` também abre e fecha o painel.
 | `atom`, `read`, `update` | guardar valores e redesenhar a tela quando eles mudam |
 | `ui.render` | desenhar o botão (`SessionMode`) e o painel (`Pane`) |
 | `$.ui.open` / `$.ui.close` | abrir e fechar o painel |
+| `$.ui.panes` | saber se o painel ainda existe depois de uma recarga do mod |
 | `$.fs.list` | listar o conteúdo de uma pasta |
 | `$.process.run` | rodar o `git` para saber o que está ignorado ou mudou |
 | `$.prompt.fill` | escrever no prompt |
@@ -70,7 +71,7 @@ O `tsconfig.json` (uma linha, `"extends": "./.claude-plugin/types/tsconfig.json"
 ```json
 {
   "name": "arvore-arquivos",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "author": { "name": "Nilton" },
   "license": "MIT",
   "description": "Um botão azul abaixo do prompt abre um painel à direita com a árvore de arquivos do projeto: pastas que abrem e fecham, cores do git e arquivos que se citam no prompt.",
@@ -150,19 +151,31 @@ Um átomo é o endereço de um valor (`plugin` + `key`, as mesmas chaves do cont
 Para respeitar o `.gitignore`, o mod não lê o arquivo. Ler o `.gitignore` direito daria trabalho: há um em cada pasta, as regras têm `*`, `**` e `!`, e ainda existe o `.git/info/exclude` e o ignore global. Em vez disso, o mod pergunta ao próprio git, que já faz tudo isso. Com uma única chamada, ele descobre o que está ignorado, o que foi modificado e o que é novo:
 
 ```ts
-async function lerGit($, pasta) {
-  const topo = await $.process.run(['git', 'rev-parse', '--show-toplevel'], { cwd: pasta })
-  if (topo.exitCode !== 0) return undefined   // não é um repositório git
-  const raizGit = topo.stdout.trim()
+const rodarGit = ($, pasta, args) =>
+  $.process.run(['git', '-c', 'core.fsmonitor=false', ...args], {
+    cwd: pasta,
+    env: { GIT_OPTIONAL_LOCKS: '0' },
+    timeoutMs: 4000,
+  })
 
-  const status = await $.process.run(['git', 'status', '--porcelain', '-z', '--ignored'], { cwd: pasta })
+async function lerGit($, pasta) {
+  // Onde a pasta da sessão fica dentro do repositório: '' na raiz, 'mods/' numa subpasta.
+  const topo = await rodarGit($, pasta, ['rev-parse', '--show-prefix'])
+  if (topo.exitCode !== 0) return undefined   // não é um repositório git
+  const prefixoGit = topo.stdout.trim()
+
+  const status = await rodarGit($, pasta, ['status', '--porcelain', '-z', '--ignored', '--', '.'])
   // ...
 }
 ```
 
-- **`$.process.run(argv, { cwd })`** roda um programa e espera ele terminar. A resposta traz `exitCode`, `stdout` e `stderr`. O programa e os argumentos vão numa lista (`argv`), sem shell no meio. Por isso um nome de pasta com espaço não quebra nada.
-- **`git rev-parse --show-toplevel`** diz onde fica a raiz do repositório. Os caminhos do `git status` são relativos a ela, não à pasta da sessão. Se o comando falhar (`exitCode` diferente de 0), a pasta não é um repositório. Nesse caso o mod devolve `undefined` e o painel mostra tudo, menos `.git` e `node_modules`.
-- **`git status --porcelain -z --ignored`** devolve uma linha por item, no formato `XY caminho`, separadas por `\0`:
+- **`$.process.run(argv, { cwd, env, timeoutMs })`** roda um programa e espera ele terminar. A resposta traz `exitCode`, `stdout` e `stderr`. O programa e os argumentos vão numa lista (`argv`), sem shell no meio. Por isso um nome de pasta com espaço não quebra nada.
+- **`rodarGit`** junta três cuidados, porque o mod roda o git sozinho, ao fim de cada turno, sem a pessoa pedir:
+  - `-c core.fsmonitor=false`: o `.git/config` de um repositório pode apontar `core.fsmonitor` para um programa, e o `git status` rodaria esse programa. Num repositório baixado de um lugar estranho (um `.zip`, por exemplo), isso é um jeito de executar código na sua máquina. Desligar a opção custa nada.
+  - `GIT_OPTIONAL_LOCKS=0`: sem ela, o `git status` às vezes regrava o `.git/index` e trava o `index.lock`. Um `git commit` seu (ou do Claude) no mesmo instante falharia com `index.lock: File exists`. Com ela, o status só lê.
+  - `timeoutMs: 4000`: um hook tem 10 segundos para terminar. O padrão do `$.process.run` é 30 s, então um git lento num repositório enorme estouraria o hook. Com 4 s em cada um dos dois comandos, sobra tempo.
+- **`git rev-parse --show-prefix`** diz onde a pasta da sessão fica dentro do repositório: vazio na raiz, `mods/` se você abriu o Claude Code em `mods/`. Os caminhos do `git status` são relativos à raiz do repositório, e o prefixo é o que falta para ligá-los à pasta da sessão. Se o comando falhar (`exitCode` diferente de 0), a pasta não é um repositório. Nesse caso o mod devolve `undefined` e o painel mostra tudo, menos `.git` e `node_modules`.
+- **`git status --porcelain -z --ignored -- .`** devolve uma linha por item, no formato `XY caminho`, separadas por `\0`:
 
   | `XY` | Significa | No painel |
   |------|-----------|-----------|
@@ -180,8 +193,11 @@ for (let i = 0; i < itens.length; i++) {
   const item = itens[i]
   if (!item) continue
   const xy = item.slice(0, 2)
-  const absoluto = `${raizGit}/${item.slice(3).replace(/\/$/, '')}`
-  if (xy[0] === 'R' || xy[0] === 'C') i++ // renomeado/copiado: o item seguinte é o nome antigo
+  if (/[RC]/.test(xy)) i++ // renomeado/copiado: o item seguinte é o nome antigo
+  const doRepositorio = item.slice(3).replace(/\/$/, '')
+  if (!doRepositorio.startsWith(prefixoGit)) continue
+  // Monta o caminho a partir da pasta da sessão, a mesma que o $.fs.list percorre.
+  const absoluto = `${pasta}/${doRepositorio.slice(prefixoGit.length)}`
 
   if (xy === '!!') {
     ignorados.add(absoluto)
@@ -190,14 +206,15 @@ for (let i = 0; i < itens.length; i++) {
   estados.set(absoluto, xy === '??' || xy[0] === 'A' ? 'novo' : 'modificado')
 
   // Marca as pastas acima, para a mudança aparecer mesmo com elas recolhidas.
-  for (let pai = absoluto.slice(0, absoluto.lastIndexOf('/')); pai.length > raizGit.length; pai = pai.slice(0, pai.lastIndexOf('/'))) {
+  for (let pai = absoluto.slice(0, absoluto.lastIndexOf('/')); pai.length > pasta.length; pai = pai.slice(0, pai.lastIndexOf('/'))) {
     if (!estados.has(pai)) estados.set(pai, 'mudou-dentro')
   }
 }
 ```
 
 - Pastas inteiras ignoradas ou novas vêm com `/` no fim (`dist/`), que o `.replace(/\/$/, '')` tira.
-- Um arquivo renomeado ocupa dois itens: o nome novo e, logo depois, o antigo. O `i++` pula o antigo.
+- Um arquivo renomeado ocupa dois itens: o nome novo e, logo depois, o antigo. O `i++` pula o antigo. O `R` pode estar em qualquer uma das duas colunas do `XY`, por isso o teste olha as duas.
+- O caminho absoluto é montado a partir de `pasta` (o `$.session.cwd()`), não da raiz que o git diz. Se a pasta da sessão é um link simbólico, o git devolveria o caminho real, diferente do que o `$.fs.list` percorre, e nenhuma cor bateria.
 - O laço de dentro sobe de pasta em pasta até a raiz e marca cada uma como `mudou-dentro`. É ele que põe o `•` em `mods/` quando você mexe em `mods/arvore-arquivos/hooks/register.tsx`.
 
 ### 5c. Montar a árvore
@@ -205,7 +222,13 @@ for (let i = 0; i < itens.length; i++) {
 ```ts
 async function montarArvore($, ctx, relativa = '', prefixo = '', herdado?) {
   const absoluta = relativa ? `${ctx.raiz}/${relativa}` : ctx.raiz
-  const itens = (await $.fs.list(absoluta))
+  let lidos
+  try {
+    lidos = await $.fs.list(absoluta)
+  } catch {
+    return [] // pasta sem permissão de leitura, ou apagada no meio da leitura: aparece vazia
+  }
+  const itens = lidos
     .filter(item => !IGNORAR.has(item.name) && !ctx.git?.ignorados.has(`${absoluta}/${item.name}`))
     .sort(/* pastas primeiro, depois ordem alfabética */)
 
@@ -219,7 +242,8 @@ async function montarArvore($, ctx, relativa = '', prefixo = '', herdado?) {
 }
 ```
 
-- `$.fs.list(pasta)` devolve `{ name, kind, ... }` para cada item. `kind` vale `'file'`, `'dir'` ou `'other'`.
+- `$.fs.list(pasta)` devolve `{ name, kind, ... }` para cada item. `kind` vale `'file'`, `'dir'` ou `'other'`. Um link simbólico é `'other'`, mesmo que aponte para uma pasta: o mod não entra nele, então um link que aponta para cima (`a -> ..`) não vira uma árvore sem fim.
+- Se `$.fs.list` falha (uma pasta sem permissão de leitura), o `try` faz essa pasta aparecer vazia. Sem ele, o erro derrubaria a árvore inteira, e o hook do `turn.complete` falharia a cada turno.
 - A função é **recursiva**: para cada pasta **aberta**, ela chama a si mesma com um prefixo maior (`│   ` ou `    `). Isso desenha as linhas verticais da árvore. Uma pasta fechada não é lida do disco, então um projeto grande não pesa.
 - O `ctx` (contexto) junta o que vale para a árvore inteira: a raiz, as pastas abertas (um `Set`, para consultar rápido) e a resposta do git.
 - `herdado` passa `'novo'` para tudo o que está dentro de uma pasta nova. O git lista a pasta (`?? src/nova/`), mas não os arquivos dela.
@@ -230,10 +254,14 @@ O módulo não tem acesso ao `fs` nem ao `child_process` do Node.js. Arquivos s�
 ### 5d. Abrir, fechar, atualizar e as ações do painel
 
 ```ts
+let leitura = 0
+
 async function atualizar($) {
+  const esta = ++leitura
   const pasta = await $.session.cwd()
   const ctx = { raiz: pasta, abertas: new Set(await read($, abertas)), git: await lerGit($, pasta) }
   const novas = await montarArvore($, ctx)
+  if (esta !== leitura) return // uma leitura mais nova começou depois desta: ela grava
   await update($, raiz, () => pasta)
   await update($, linhas, () => novas)
 }
@@ -260,6 +288,7 @@ async function fechar($) {
 }
 ```
 
+- **`leitura`** conta as chamadas de `atualizar`. Duas podem se cruzar: você clica numa pasta enquanto o fim do turno relê a árvore. Sem o contador, a que terminasse por último gravaria, mesmo sendo a mais velha, e o clique pareceria perdido. Com ele, só a mais nova grava.
 - `$.ui.open` só *pede* o painel. Quem desenha o conteúdo é o hook do passo 5f. Os dois se encontram pelo `id`.
 - **`alternarPasta`** tira o caminho da lista `abertas` se ele estava lá, ou põe se não estava, e monta a árvore de novo. Fechar uma pasta não tira as subpastas da lista. Por isso, quando você a reabre, as subpastas que estavam abertas voltam abertas.
 - **`mencionar`** usa `$.prompt.fill` para escrever no prompt. `mode: 'insert'` põe o texto onde está o cursor e mantém o que você já digitou. Os outros modos são `'replace'` (troca tudo) e `'append'` (põe no fim). O `@caminho` é a mesma menção que você digitaria à mão: ao enviar, o Claude lê o arquivo. Um caminho com espaço vai entre aspas.
@@ -380,6 +409,8 @@ O `/clear` começa uma conversa nova no mesmo processo. O painel fecha e os áto
 ```ts
 on('session.start', async ($, e, next) => {
   await $.command.register({ name: 'arvore', description: 'Abre ou fecha o painel com a árvore de arquivos' })
+  const paineis = await $.ui.panes()
+  if (!paineis.some(p => p.id === PAINEL)) await update($, estaAberto, () => false)
   return next(e)
 })
 
@@ -391,6 +422,8 @@ on('command.run', { command: 'arvore' }, async $ => {
 ```
 
 O comando é registrado no `session.start` e respondido pelo hook `command.run`. O `text` devolvido aparece na conversa.
+
+O `session.start` também roda a cada recarga do mod. Uma recarga pode tirar o painel da tela sem passar pelo hook `ui.close`, e o `$.state` sobrevive a ela: `estaAberto` ficaria `true` com o painel fechado, o botão mostraria `✕` e o fim de cada turno releria o disco à toa. `$.ui.panes()` lista os painéis do mod que existem agora; se o `arvore` não está entre eles, o hook acerta `estaAberto`.
 
 ## Passo 6: conferir e rodar
 
@@ -405,7 +438,7 @@ O `validate` deve listar, entre outras linhas:
 
 ```
 ./register.tsx hooks: session.start, command.run{command=arvore}, ui.render{component=SessionMode}, ui.render{component=Pane, requestId=arvore} ..., ui.close, turn.complete, session.end, classic.SessionStart
-./register.tsx calls: $.command.register, $.fs.list (via montarArvore), $.process.run (via lerGit), $.prompt.fill (via mencionar), ...
+./register.tsx calls: $.command.register, $.fs.list (via montarArvore), $.process.run (via rodarGit), $.prompt.fill (via mencionar), ...
 ./register.tsx state writes: arvore-arquivos.abertas, arvore-arquivos.estaAberto, arvore-arquivos.linhas, arvore-arquivos.raiz
 ```
 
@@ -467,10 +500,12 @@ const GIT_STATUS = [' M src/app.ts', '?? src/novo.ts', '!! dist/', '!! .env', ''
 A resposta falsa do `process.run` olha o `argv` para saber qual comando o mod rodou:
 
 ```tsx
-on('process.run', (_, e) => {
-  const saida = e.argv[1] === 'rev-parse' ? '/projeto\n' : GIT_STATUS
-  return { value: { exitCode: 0, stdout: saida, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+const saidaDoGit = (stdout: string) => ({
+  value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
 })
+
+// rev-parse --show-prefix: a sessão está na raiz do repositório, então o prefixo é vazio.
+on('process.run', (_, e) => saidaDoGit(e.argv.includes('rev-parse') ? '\n' : GIT_STATUS))
 ```
 
 Os testes então montam o painel (`component: 'Pane', requestId: 'arvore'`) e apertam os botões pelo `key`:
@@ -510,7 +545,12 @@ tests/painel.test.tsx:
 (pass) clicar numa pasta abre e fecha
 (pass) clicar num arquivo escreve @caminho no prompt
 (pass) fora de um repositório git, mostra tudo menos .git e node_modules
+(pass) o git roda sem fsmonitor, sem gravar o índice e com tempo limite
+(pass) numa subpasta do repositório, as cores continuam certas
+(pass) uma pasta que não se pode ler aparece vazia, sem quebrar a árvore
 ```
+
+Um evento aceita um `on(...)` só por teste (o segundo falha com `registered twice`). Por isso os três últimos testes não usam `projeto(on)`: cada um registra as próprias respostas falsas, com a que ele quer mudar.
 
 ## Para experimentar
 

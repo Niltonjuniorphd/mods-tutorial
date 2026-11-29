@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, FsEntry, Register } from 'claude-code'
 
 import type { Git, Linha } from '../types'
 
@@ -18,26 +18,42 @@ const linhas = atom({ plugin: 'arvore-arquivos', key: 'linhas' } as const, [], {
 
 type InfoGit = { ignorados: Set<string>; estados: Map<string, Git> }
 
+// Roda o git só para ler, sem efeitos fora do esperado:
+// - core.fsmonitor=false: um .git/config pode mandar o git rodar um programa a cada status;
+// - GIT_OPTIONAL_LOCKS=0: o status não grava o .git/index, então não briga com um git da pessoa;
+// - timeoutMs: o hook tem 10 s para terminar, os dois comandos juntos ficam abaixo disso.
+const rodarGit = ($: EngineInterface, pasta: string, args: string[]) =>
+  $.process.run(['git', '-c', 'core.fsmonitor=false', ...args], {
+    cwd: pasta,
+    env: { GIT_OPTIONAL_LOCKS: '0' },
+    timeoutMs: 4000,
+  })
+
 // Pergunta ao git, numa chamada só, o que está ignorado, modificado ou novo.
 // O próprio git lê todos os .gitignore. Fora de um repositório, devolve undefined.
 async function lerGit($: EngineInterface, pasta: string): Promise<InfoGit | undefined> {
-  const topo = await $.process.run(['git', 'rev-parse', '--show-toplevel'], { cwd: pasta })
+  // Onde a pasta da sessão fica dentro do repositório: '' na raiz, 'mods/' numa subpasta.
+  const topo = await rodarGit($, pasta, ['rev-parse', '--show-prefix'])
   if (topo.exitCode !== 0) return undefined
-  const raizGit = topo.stdout.trim()
+  const prefixoGit = topo.stdout.trim()
 
-  const status = await $.process.run(['git', 'status', '--porcelain', '-z', '--ignored'], { cwd: pasta })
+  // O "-- ." limita a resposta à pasta da sessão; os caminhos continuam relativos à raiz do repositório.
+  const status = await rodarGit($, pasta, ['status', '--porcelain', '-z', '--ignored', '--', '.'])
   if (status.exitCode !== 0) return undefined
 
   const ignorados = new Set<string>()
   const estados = new Map<string, Git>()
-  // Com -z, cada item é "XY caminho" seguido de \0; o caminho é relativo à raiz do repositório.
+  // Com -z, cada item é "XY caminho" seguido de \0.
   const itens = status.stdout.split('\0')
   for (let i = 0; i < itens.length; i++) {
     const item = itens[i]
     if (!item) continue
     const xy = item.slice(0, 2)
-    const absoluto = `${raizGit}/${item.slice(3).replace(/\/$/, '')}`
-    if (xy[0] === 'R' || xy[0] === 'C') i++ // renomeado/copiado: o item seguinte é o nome antigo
+    if (/[RC]/.test(xy)) i++ // renomeado/copiado: o item seguinte é o nome antigo
+    const doRepositorio = item.slice(3).replace(/\/$/, '')
+    if (!doRepositorio.startsWith(prefixoGit)) continue
+    // Monta o caminho a partir da pasta da sessão, a mesma que o $.fs.list percorre.
+    const absoluto = `${pasta}/${doRepositorio.slice(prefixoGit.length)}`
 
     if (xy === '!!') {
       ignorados.add(absoluto)
@@ -46,7 +62,7 @@ async function lerGit($: EngineInterface, pasta: string): Promise<InfoGit | unde
     estados.set(absoluto, xy === '??' || xy[0] === 'A' ? 'novo' : 'modificado')
 
     // Marca as pastas acima, para a mudança aparecer mesmo com elas recolhidas.
-    for (let pai = absoluto.slice(0, absoluto.lastIndexOf('/')); pai.length > raizGit.length; pai = pai.slice(0, pai.lastIndexOf('/'))) {
+    for (let pai = absoluto.slice(0, absoluto.lastIndexOf('/')); pai.length > pasta.length; pai = pai.slice(0, pai.lastIndexOf('/'))) {
       if (!estados.has(pai)) estados.set(pai, 'mudou-dentro')
     }
   }
@@ -59,7 +75,13 @@ type Contexto = { raiz: string; abertas: Set<string>; git?: InfoGit }
 // Só desce nas pastas que a pessoa abriu.
 async function montarArvore($: EngineInterface, ctx: Contexto, relativa = '', prefixo = '', herdado?: Git): Promise<Linha[]> {
   const absoluta = relativa ? `${ctx.raiz}/${relativa}` : ctx.raiz
-  const itens = (await $.fs.list(absoluta))
+  let lidos: FsEntry[]
+  try {
+    lidos = await $.fs.list(absoluta)
+  } catch {
+    return [] // pasta sem permissão de leitura, ou apagada no meio da leitura: aparece vazia
+  }
+  const itens = lidos
     .filter(item => !IGNORAR.has(item.name) && !ctx.git?.ignorados.has(`${absoluta}/${item.name}`))
     .sort((a, b) => Number(b.kind === 'dir') - Number(a.kind === 'dir') || a.name.localeCompare(b.name))
 
@@ -81,11 +103,16 @@ async function montarArvore($: EngineInterface, ctx: Contexto, relativa = '', pr
   return resultado
 }
 
+// Conta as leituras: se duas se cruzam (um clique durante o fim de um turno), só a mais nova grava.
+let leitura = 0
+
 // Lê o disco e o git de novo e guarda o resultado; o painel se redesenha sozinho.
 async function atualizar($: EngineInterface) {
+  const esta = ++leitura
   const pasta = await $.session.cwd()
   const ctx: Contexto = { raiz: pasta, abertas: new Set(await read($, abertas)), git: await lerGit($, pasta) }
   const novas = await montarArvore($, ctx)
+  if (esta !== leitura) return // uma leitura mais nova começou depois desta: ela grava
   await update($, raiz, () => pasta)
   await update($, linhas, () => novas)
 }
@@ -119,8 +146,11 @@ let reabrirDepoisDoClear = false
 
 export const register: Register = on => {
   // 1. Registra o comando /arvore.
+  //    Numa recarga do mod o painel pode ter sumido sem ui.close: o botão confere se ele ainda existe.
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'arvore', description: 'Abre ou fecha o painel com a árvore de arquivos' })
+    const paineis = await $.ui.panes()
+    if (!paineis.some(p => p.id === PAINEL)) await update($, estaAberto, () => false)
     return next(e)
   })
 

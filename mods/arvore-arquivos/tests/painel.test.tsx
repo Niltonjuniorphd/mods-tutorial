@@ -21,13 +21,15 @@ const DISCO: Record<string, FsEntry[]> = {
 }
 const GIT_STATUS = [' M src/app.ts', '?? src/novo.ts', '!! dist/', '!! .env', ''].join('\0')
 
+const saidaDoGit = (stdout: string) => ({
+  value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+})
+
 function projeto(on: Parameters<TestBody>[1]) {
   on('session.cwd', () => ({ value: '/projeto' }))
   on('fs.list', (_, e) => ({ value: DISCO[e.path] ?? [] }))
-  on('process.run', (_, e) => {
-    const saida = e.argv[1] === 'rev-parse' ? '/projeto\n' : GIT_STATUS
-    return { value: { exitCode: 0, stdout: saida, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
-  })
+  // rev-parse --show-prefix: a sessão está na raiz do repositório, então o prefixo é vazio.
+  on('process.run', (_, e) => saidaDoGit(e.argv.includes('rev-parse') ? '\n' : GIT_STATUS))
   on('ui.open', () => ({ value: { isPlaced: true } }))
 }
 
@@ -98,6 +100,69 @@ test('fora de um repositório git, mostra tudo menos .git e node_modules', async
   expect(await ui.find({ key: 'arquivo:.env' })).toBeDefined()
   expect(await ui.find({ key: 'pasta:.git' })).toBeUndefined()
   expect(await ui.find({ key: 'pasta:node_modules' })).toBeUndefined()
+
+  await ui.unmount()
+  await botao.unmount()
+})
+
+test('o git roda sem fsmonitor, sem gravar o índice e com tempo limite', async ($, on) => {
+  on('session.cwd', () => ({ value: '/projeto' }))
+  on('fs.list', (_, e) => ({ value: DISCO[e.path] ?? [] }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  const chamadas: { argv: readonly string[]; env?: Record<string, string>; timeoutMs?: number }[] = []
+  on('process.run', (_, e) => {
+    chamadas.push({ argv: e.argv, env: e.init?.env, timeoutMs: e.init?.timeoutMs })
+    return saidaDoGit(e.argv.includes('rev-parse') ? '\n' : GIT_STATUS)
+  })
+  const botao = await $.ui.mount(BOTAO)
+  await botao.press({ key: 'alternar' })
+
+  expect(chamadas.length).toBe(2)
+  for (const c of chamadas) {
+    expect(c.argv.slice(0, 3)).toEqual(['git', '-c', 'core.fsmonitor=false'])
+    expect(c.env).toEqual({ GIT_OPTIONAL_LOCKS: '0' })
+    expect(c.timeoutMs).toBe(4000)
+  }
+  await botao.unmount()
+})
+
+test('numa subpasta do repositório, as cores continuam certas', async ($, on) => {
+  // A sessão está em /repo/app; o git responde com caminhos a partir de /repo.
+  on('session.cwd', () => ({ value: '/repo/app' }))
+  on('fs.list', (_, e) => ({ value: e.path === '/repo/app' ? [pasta('src'), arquivo('main.ts')] : [] }))
+  on('process.run', (_, e) => {
+    return saidaDoGit(e.argv.includes('rev-parse') ? 'app/\n' : [' M app/main.ts', '?? app/src/', ''].join('\0'))
+  })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  const botao = await $.ui.mount(BOTAO)
+  await botao.press({ key: 'alternar' })
+  const ui = await $.ui.mount(PAINEL)
+
+  expect((await ui.find({ key: 'arquivo:main.ts' }))?.text).toBe('main.ts')
+  expect((await ui.find({ key: 'pasta:src' }))?.text).toBe('▸ src/')
+  // main.ts em amarelo (modificado) e src/ em verde (nova): os caminhos do git batem com os da sessão.
+  expect(JSON.stringify((await ui.find({ key: 'arquivo:main.ts' }))?.children)).toContain('"yellow"')
+  expect(JSON.stringify((await ui.find({ key: 'pasta:src' }))?.children)).toContain('"green"')
+
+  await ui.unmount()
+  await botao.unmount()
+})
+
+test('uma pasta que não se pode ler aparece vazia, sem quebrar a árvore', async ($, on) => {
+  on('session.cwd', () => ({ value: '/projeto' }))
+  on('process.run', (_, e) => saidaDoGit(e.argv.includes('rev-parse') ? '\n' : GIT_STATUS))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('fs.list', (_, e) => {
+    if (e.path === '/projeto/src') throw new Error('EACCES: permission denied')
+    return { value: DISCO[e.path] ?? [] }
+  })
+  const botao = await $.ui.mount(BOTAO)
+  await botao.press({ key: 'alternar' })
+  const ui = await $.ui.mount(PAINEL)
+
+  await ui.press({ key: 'pasta:src' })
+  expect((await ui.find({ key: 'pasta:src' }))?.text).toBe('▾ src/ •')
+  expect(await ui.find({ key: 'arquivo:README.md' })).toBeDefined()
 
   await ui.unmount()
   await botao.unmount()
