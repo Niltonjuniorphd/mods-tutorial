@@ -217,5 +217,5 @@ export const register: Register = on => {
       await abrir($)
     }
     return next(e)
-  })
+  }).catch(($, e, next) => next(e)) // se o hook falhar, a conversa nova começa mesmo assim
 }

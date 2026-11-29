@@ -70,7 +70,7 @@ O `tsconfig.json` (uma linha, `"extends": "./.claude-plugin/types/tsconfig.json"
 ```json
 {
   "name": "arvore-arquivos",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "license": "MIT",
   "description": "Um botão azul abaixo do prompt abre um painel à direita com a árvore de arquivos do projeto: pastas que abrem e fecham, cores do git e arquivos que se citam no prompt.",
   "types": "./types/index.d.ts"
@@ -366,13 +366,13 @@ on('classic.SessionStart', async ($, e, next) => {
     await abrir($)
   }
   return next(e)
-})
+}).catch(($, e, next) => next(e))
 ```
 
 O `/clear` começa uma conversa nova no mesmo processo. O painel fecha e os átomos em `$.state` voltam ao valor inicial, então o `estaAberto` da conversa nova é `false`. A variável `reabrirDepoisDoClear` fica fora do `register`, no módulo, que continua carregado depois do `/clear`.
 
 - **`session.end`** com `e.reason === 'clear'` roda antes da troca, quando `estaAberto` ainda tem o valor antigo. O hook anota se o painel estava aberto.
-- **`classic.SessionStart`** com `e.source === 'clear'` roda no começo da conversa nova (o `session.start` não roda de novo). Se o painel estava aberto, `abrir()` relê a árvore, abre o painel e marca `estaAberto`. As pastas abertas antes do `/clear` voltam fechadas, porque `abertas` também foi zerado.
+- **`classic.SessionStart`** com `e.source === 'clear'` roda no começo da conversa nova (o `session.start` não roda de novo). Se o painel estava aberto, `abrir()` relê a árvore, abre o painel e marca `estaAberto`. As pastas abertas antes do `/clear` voltam fechadas, porque `abertas` também foi zerado. O `.catch` tem o mesmo papel do que está no `ui.close`: se o hook falhar, a conversa nova começa mesmo assim.
 
 ### 5h. O comando `/arvore`
 

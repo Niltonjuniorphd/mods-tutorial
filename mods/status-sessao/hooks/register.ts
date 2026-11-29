@@ -75,7 +75,7 @@ export const register: Register = on => {
       await guardarAgora($)
     }
     return next(e)
-  })
+  }).catch(($, e, next) => next(e)) // se o hook falhar, a conversa nova começa mesmo assim
 
   // O motor dispara 'session.measure' quando os números mudam (após cada turno).
   on('session.measure', async ($, e, next) => {

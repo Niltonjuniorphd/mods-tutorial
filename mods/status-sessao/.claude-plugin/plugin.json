@@ -1,6 +1,6 @@
 {
   "name": "status-sessao",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "license": "MIT",
   "description": "Mostra na linha de dicas abaixo do prompt o uso da sessão (limite de 5h), o uso semanal, o uso da janela de contexto, o custo da tarefa desde o /clear e o cache-hit com os tokens gravados no cache.",
   "types": "./types/index.d.ts"

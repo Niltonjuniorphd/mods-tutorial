@@ -25,7 +25,7 @@ mkdir -p mods/status-sessao/.claude-plugin mods/status-sessao/hooks mods/status-
 ```json
 {
   "name": "status-sessao",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "license": "MIT",
   "description": "Mostra na linha de dicas abaixo do prompt o uso da sessão (limite de 5h), o uso semanal, o uso da janela de contexto, o custo da tarefa desde o /clear e o cache-hit com os tokens gravados no cache.",
   "types": "./types/index.d.ts"
@@ -177,7 +177,7 @@ export const register: Register = on => {
       await guardarAgora($)
     }
     return next(e)
-  })
+  }).catch(($, e, next) => next(e))
 
   on('session.measure', async ($, e, next) => {
     await update($, texto, () => montar(e.rateLimits, e.context))
@@ -217,7 +217,7 @@ export const register: Register = on => {
 `EngineInterface`, o tipo do `$`, entra no `import type` do começo do arquivo, ao lado de `Register`.
 
 - **`session.start`** roda quando a sessão começa e a cada recarga do mod. O hook *pede* os números com `$.session.usage()` e os guarda (`guardarAgora`).
-- **`classic.SessionStart`** é o evento `SessionStart` dos hooks clássicos (os do `settings.json`), que um mod também pode ouvir. Depois de um `/clear`, ele chega com `e.source === 'clear'`. É a única forma de o mod saber que a conversa nova começou, porque o `session.start` não roda de novo. Veja o quadro abaixo.
+- **`classic.SessionStart`** é o evento `SessionStart` dos hooks clássicos (os do `settings.json`), que um mod também pode ouvir. Depois de um `/clear`, ele chega com `e.source === 'clear'`. É a única forma de o mod saber que a conversa nova começou, porque o `session.start` não roda de novo. O `.catch` deixa a conversa nova começar mesmo se o hook falhar: sem ele, o `validate` avisa `gating hook without .catch`. Veja o quadro abaixo.
 - **`session.measure`** é disparado pelo Claude Code quando os números mudam: depois de cada turno, quando uma janela de uso sobe um ponto inteiro ou quando o custo cresce. Os números já chegam em `e`, então o hook não precisa pedir nada.
 - **`turn.complete`** roda no fim de cada turno e guarda a taxa de acerto do cache e os tokens gravados (`cache_creation_input_tokens`). `e.usage` pode faltar (um turno interrompido antes da resposta, por exemplo), por isso o `if`.
 - **`session.end`** roda quando a conversa termina. Um `/clear` chega aqui com `e.reason === 'clear'`. O hook guarda o custo daquele momento como início da próxima tarefa e apaga os números de cache do turno anterior.
@@ -238,6 +238,7 @@ O `validate` deve listar:
 
 ```
 ./register.ts hooks: session.start, classic.SessionStart, session.measure, turn.complete, session.end, ui.render{component=PromptHint}
+./register.ts gating hook with .catch: classic.SessionStart
 ./register.ts calls: $.session.usage (via guardarAgora), $.state.get, $.state.set
 ./register.ts state writes: status-sessao.cache, status-sessao.custo, status-sessao.custoInicio, status-sessao.gravado, status-sessao.texto
 ./register.ts state reads: status-sessao.cache, status-sessao.custo, status-sessao.custoInicio, status-sessao.gravado, status-sessao.texto
