@@ -94,6 +94,8 @@ O cache vem de outro lugar: o evento `turn.complete`, no fim de cada turno, traz
 | `cache_read_input_tokens` | entrada lida do cache, com desconto |
 | `cache_creation_input_tokens` | entrada gravada no cache agora, para os próximos turnos lerem |
 
+Esses números somam todas as requisições do turno: um turno com chamadas de ferramenta faz várias, e o `e.usage` traz o total delas. O que fica de fora é o que acontece fora de um turno. Se o Claude Code faz alguma requisição entre um turno e outro, a gravação dela não aparece no `(+Nk)` de nenhum turno. Por isso o turno seguinte pode mostrar `cache-hit 100.0% (+9)` mesmo que a conversa tenha crescido mais de mil tokens: o trecho novo já estava no cache quando o turno começou. O custo de `tarefa` também pode não incluí-las: `$.session.usage()` soma as respostas da sessão, as chamadas de `$.model` dos mods e as do classificador do auto mode, mas deixa de fora as outras consultas laterais do engine.
+
 ### 4b. Funções que montam o texto
 
 ```ts
