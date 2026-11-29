@@ -49,6 +49,7 @@ async function abrir($: EngineInterface) {
 
 async function fechar($: EngineInterface) {
   await $.ui.close({ id: PAINEL })
+  await update($, estaAberto, () => false)
 }
 
 export const register: Register = on => {
@@ -67,19 +68,20 @@ export const register: Register = on => {
     return { text: 'Painel de arquivos aberto.' }
   })
 
-  // 2. O botão, numa linha acima do prompt.
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey) return next(e)
-    const { Box, Button } = $.ui.resolve(e)
+  // 2. O botão: uma etiqueta azul à direita, na linha abaixo do prompt.
+  //    Esse lugar (SessionMode) é onde o Claude Code escreve os modos, como "focus".
+  on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
+    const { Box, Button, Text } = $.ui.resolve(e)
     const aberto = await read($, estaAberto)
 
     return (
-      <Box>
-        <Button
-          key="alternar"
-          label={aberto ? 'Fechar árvore' : 'Árvore de arquivos'}
-          onPress={() => (aberto ? fechar($) : abrir($))}
-        />
+      <Box gap={1}>
+        {await next(e)}
+        <Button key="alternar" plain onPress={() => (aberto ? fechar($) : abrir($))}>
+          <Text color="white" backgroundColor="blue">
+            {aberto ? ' ✕ arquivos ' : ' ≡ arquivos '}
+          </Text>
+        </Button>
       </Box>
     )
   })
@@ -110,7 +112,7 @@ export const register: Register = on => {
     )
   })
 
-  // 4. Quando o painel fecha (pelo botão, pelo X ou pelo comando), lembra disso.
+  // 4. Quando o painel fecha pelo X dele, lembra disso também.
   on('ui.close', async ($, e, next) => {
     if (e.id === PAINEL) await update($, estaAberto, () => false)
     return next(e)

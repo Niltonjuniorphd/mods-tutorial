@@ -2,7 +2,7 @@
 
 Neste capítulo você vai construir o mod [`arvore-arquivos`](../mods/arvore-arquivos). Ele tem duas partes:
 
-- um **botão** acima do prompt, `Árvore de arquivos`, que abre o painel (e vira `Fechar árvore` enquanto ele está aberto);
+- um **botão** azul à direita, na linha abaixo do prompt: `≡ arquivos` abre o painel e vira `✕ arquivos` enquanto ele está aberto;
 - um **painel** à direita do terminal com a árvore de diretórios da pasta onde a sessão roda:
 
 ```
@@ -27,9 +27,10 @@ O comando `/arvore` também abre e fecha o painel.
 | Novidade | Para quê |
 |----------|----------|
 | `register.tsx` (com **x**) | o arquivo usa JSX (`<Box>`, `<Text>`) para desenhar |
+| `tests/botao.test.tsx` | um teste que aperta o botão sem abrir o Claude Code |
 | `types/index.d.ts` | declara os valores que o mod guarda em `$.state` |
 | `atom`, `read`, `update` | guardar valores e redesenhar a tela quando eles mudam |
-| `ui.render` | desenhar o botão (`AbovePrompt`) e o painel (`Pane`) |
+| `ui.render` | desenhar o botão (`SessionMode`) e o painel (`Pane`) |
 | `$.ui.open` / `$.ui.close` | abrir e fechar o painel |
 | `$.fs.list` | listar o conteúdo de uma pasta |
 | `$.command.register` | criar o comando `/arvore` |
@@ -43,18 +44,23 @@ mods/arvore-arquivos/
 ├── hooks/
 │   ├── hooks.json
 │   └── register.tsx
-└── types/
-    └── index.d.ts
+├── tests/
+│   └── botao.test.tsx
+├── types/
+│   └── index.d.ts
+└── tsconfig.json
 ```
+
+O `tsconfig.json` (uma linha, `"extends": "./.claude-plugin/types/tsconfig.json"`) é criado pelo Claude Code na primeira vez que carrega o mod. Ele serve para o editor e o `tsc` entenderem os tipos.
 
 ## Passo 2: o manifesto
 
 ```json
 {
   "name": "arvore-arquivos",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
-  "description": "Um botão acima do prompt abre um painel à direita com a árvore de arquivos do projeto.",
+  "description": "Um botão azul abaixo do prompt abre um painel à direita com a árvore de arquivos do projeto.",
   "types": "./types/index.d.ts"
 }
 ```
@@ -142,6 +148,7 @@ async function abrir($) {
 
 async function fechar($) {
   await $.ui.close({ id: PAINEL })
+  await update($, estaAberto, () => false)
 }
 ```
 
@@ -150,26 +157,40 @@ async function fechar($) {
 ### 5d. O botão
 
 ```tsx
-on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-  if (e.props.hasSurvey) return next(e)
-  const { Box, Button } = $.ui.resolve(e)
+on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
+  const { Box, Button, Text } = $.ui.resolve(e)
   const aberto = await read($, estaAberto)
 
   return (
-    <Box>
-      <Button
-        key="alternar"
-        label={aberto ? 'Fechar árvore' : 'Árvore de arquivos'}
-        onPress={() => (aberto ? fechar($) : abrir($))}
-      />
+    <Box gap={1}>
+      {await next(e)}
+      <Button key="alternar" plain onPress={() => (aberto ? fechar($) : abrir($))}>
+        <Text color="white" backgroundColor="blue">
+          {aberto ? ' ✕ arquivos ' : ' ≡ arquivos '}
+        </Text>
+      </Button>
     </Box>
   )
 })
 ```
 
-- `ui.render` com `{ component: 'AbovePrompt' }` desenha uma linha acima do prompt. Se o Claude Code estiver mostrando uma pesquisa nesse lugar (`hasSurvey`), o mod devolve `next(e)` e não desenha nada.
+**Onde o botão aparece.** Abaixo do prompt há três lugares onde um mod pode desenhar, mas só um deles aceita botão:
+
+| Lugar (`component`) | Onde fica | Aceita `Button`? |
+|---------------------|-----------|------------------|
+| `StatusLine` | linha de status, abaixo do prompt | não: só `Box`, `Text` e `Link` |
+| `BesidePrompt` | à direita do prompt | não: só `Box`, `Text` e `Client` |
+| `SessionMode` | à direita, na linha de baixo, onde aparecem os modos (`focus`, ...) | **sim** |
+
+Se você tentar pôr um `Button` num lugar que não aceita, o Claude Code pula o hook e escreve o motivo na conversa, por exemplo: `Button in a StatusLine, which draws only Box, Text and Link: take it out`.
+
+**Detalhes do código:**
+
+- **`{await next(e)}`** desenha o que o Claude Code já mostraria ali (os modos). Sem isso, o mod esconderia os modos e os desenhos de outros mods nesse lugar.
+- **`plain`** tira os colchetes do botão (`[ label ]`), e o `<Text>` de dentro define a aparência: branco sobre fundo azul.
+- **`key="alternar"`** é o endereço do botão. O teste do passo 6 usa esse endereço para apertá-lo.
 - Os elementos (`Box`, `Button`, `Text`) **não são globais**. Eles vêm de `$.ui.resolve(e)`, porque cada superfície (terminal, desktop, ...) tem os seus.
-- Clique no botão ou use `ctrl+x tab` para pôr o foco na linha e `Enter` para apertar.
+- Clique na etiqueta para abrir ou fechar o painel.
 
 ### 5e. O painel
 
@@ -200,7 +221,7 @@ on('turn.complete', async ($, e, next) => {
 })
 ```
 
-- **`ui.close`** roda sempre que o painel fecha: pelo botão, pelo `/arvore` ou pelo X do painel. Assim o botão sabe que deve voltar a dizer `Árvore de arquivos`.
+- **`ui.close`** roda sempre que o painel fecha, inclusive pelo X do próprio painel, que não passa pelo `fechar()`. Assim o botão sabe que deve voltar a `≡ arquivos`.
 - O **`.catch`** é uma rede de segurança. Se o hook der erro, `next(e)` deixa o painel fechar mesmo assim. O `validate` avisa (`gating hook without .catch`) quando um hook que pode bloquear uma ação não tem essa rede.
 - **`turn.complete`** roda no fim de cada resposta do Claude. Ele pode ter criado ou apagado arquivos, então o mod relê a árvore.
 
@@ -233,12 +254,63 @@ O `--plugin-dir` pode ser repetido para carregar os dois mods juntos.
 O `validate` deve listar, entre outras linhas:
 
 ```
-./register.tsx hooks: session.start, command.run{command=arvore}, ui.render{component=AbovePrompt} ..., ui.render{component=Pane, requestId=arvore} ..., ui.close, turn.complete
+./register.tsx hooks: session.start, command.run{command=arvore}, ui.render{component=SessionMode}, ui.render{component=Pane, requestId=arvore} ..., ui.close, turn.complete
 ./register.tsx state writes: arvore-arquivos.estaAberto, arvore-arquivos.linhas, arvore-arquivos.raiz
 ```
 
+### Testar o botão sem abrir o Claude Code
+
+`tests/botao.test.tsx` monta o botão, aperta e confere o texto:
+
+```tsx
+import { expect, test } from 'claude-code/testing'
+
+const BOTAO = {
+  plugin: 'arvore-arquivos',
+  surface: 'terminal',
+  component: 'SessionMode',
+  props: { modes: ['focus'] },
+} as const
+
+test('o botão abre e fecha o painel', async ($, on) => {
+  // No teste não há disco: respondemos as chamadas que o mod faz com dados de mentira.
+  on('session.cwd', () => ({ value: '/projeto' }))
+  on('fs.list', () => ({ value: [{ name: 'README.md', kind: 'file', size: 10, mtimeMs: 0, isLink: false }] }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.close', () => ({ value: undefined }))
+
+  const ui = await $.ui.mount(BOTAO)
+  expect((await ui.find({ key: 'alternar' }))?.text).toBe(' ≡ arquivos ')
+
+  await ui.press({ key: 'alternar' })
+  expect((await ui.find({ key: 'alternar' }))?.text).toBe(' ✕ arquivos ')
+
+  await ui.press({ key: 'alternar' })
+  expect((await ui.find({ key: 'alternar' }))?.text).toBe(' ≡ arquivos ')
+  await ui.unmount()
+})
+```
+
+- `$.ui.mount(...)` desenha um lugar da tela (aqui o `SessionMode`) só com o seu mod.
+- `ui.press({ key })` aperta o botão pelo `key` dele, e `ui.find({ key })` devolve o que está desenhado.
+- O teste não tem disco nem tela de verdade. Por isso, cada chamada que o mod faz ao `$` (`session.cwd`, `fs.list`, `ui.open`, `ui.close`) precisa de uma resposta falsa com `on(...)` devolvendo `{ value }`. Sem ela, o teste falha com `no implementation for ui.open`.
+
+Rode os testes com:
+
+```bash
+claude plugin test mods/arvore-arquivos
+```
+
+```
+(pass) o botão abre e fecha o painel
+(pass) os modos do Claude Code continuam aparecendo
+```
+
+> Foi esse teste que mostrou por que `fechar()` também faz `update($, estaAberto, () => false)`. Quando o `$.ui.close` é respondido por outra coisa (aqui, o teste), o evento `ui.close` não chega ao mod, e o botão ficaria preso em `✕`. Gravar o estado no próprio `fechar()` não depende disso.
+
 ## Para experimentar
 
+- Troque o fundo `blue` por `magenta`, ou tire o `backgroundColor` e deixe só `color="blue"` para um botão mais discreto.
 - Mude `PROFUNDIDADE` para `2` e salve: o mod recarrega e a árvore fica mais curta.
 - Coloque `'docs'` em `IGNORAR` para esconder a pasta do tutorial.
 - Mostre o tamanho de cada arquivo: `$.fs.list` já traz `size` em bytes.
