@@ -1,0 +1,17 @@
+{
+  "name": "mods-tutorial",
+  "owner": { "name": "Nilton" },
+  "description": "Mods de exemplo do tutorial de mods para o Claude Code no terminal.",
+  "plugins": [
+    {
+      "name": "status-sessao",
+      "source": "./mods/status-sessao",
+      "description": "Mostra abaixo do prompt o uso da sessão (limite de 5h) e o uso da janela de contexto."
+    },
+    {
+      "name": "arvore-arquivos",
+      "source": "./mods/arvore-arquivos",
+      "description": "Um botão acima do prompt abre um painel à direita com a árvore de arquivos do projeto."
+    }
+  ]
+}

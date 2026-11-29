@@ -1,0 +1,6 @@
+{
+  "name": "arvore-arquivos",
+  "version": "0.1.0",
+  "description": "Um botão acima do prompt abre um painel à direita com a árvore de arquivos do projeto.",
+  "types": "./types/index.d.ts"
+}

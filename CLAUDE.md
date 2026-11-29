@@ -1,0 +1,42 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Propósito do repositório
+
+Tutorial em português, em duas partes:
+
+1. **Criar mods para o terminal**: mods que mudam a interface ou o comportamento do Claude Code (status line, painéis, slash commands, hooks).
+2. **Distribuir os mods pelo GitHub**: publicar um mod para que outras pessoas o instalem.
+
+O código de exemplo precisa ser mínimo, funcionar e vir com explicação passo a passo. A pessoa usuária quer entender cada pasta, cada arquivo e o papel de cada chamada.
+
+## Estrutura
+
+- `docs/NN-*.md`: um capítulo por arquivo. O índice com o estado de cada capítulo fica no `README.md`.
+- `.claude-plugin/marketplace.json`: faz do repositório um marketplace. Cada entrada em `plugins` aponta para `./mods/<nome>`, e o `name` dela precisa ser igual ao do `plugin.json`. Um mod novo precisa entrar aqui.
+- `mods/<nome>/`: um mod completo por pasta (`.claude-plugin/plugin.json`, `hooks/hooks.json`, `hooks/register.ts`). Os trechos de código nos capítulos precisam continuar iguais aos arquivos em `mods/`. Ao mudar um, mude o outro.
+
+## Comandos
+
+```bash
+claude plugin validate .               # valida o marketplace e todos os mods de uma vez
+claude plugin validate mods/<nome>     # confere o manifesto e o módulo de hooks de um mod
+claude --plugin-dir mods/<nome>        # abre uma sessão com o mod (recarrega ao salvar)
+```
+
+## Como trabalhar aqui
+
+- Para escrever ou depurar um mod, use a skill `plugin-authoring`. Ela traz os tipos da API (`claude-code.d.ts`) e os exemplos. Não invente nomes de eventos nem métodos de `$`: confira nos tipos.
+- Durante a sessão, a skill carrega os mods a partir da pasta de dev-mods da sessão. Copie o resultado validado para `mods/<nome>/`.
+- APIs usadas até agora:
+  - `status-sessao`: `$.session.usage()`, o evento `session.measure` e `$.ui.status()`.
+  - `arvore-arquivos`: `atom`/`read`/`update` com o contrato em `types/index.d.ts`, `ui.render` em `AbovePrompt` (botão) e `Pane` (painel), `$.ui.open`/`$.ui.close`, `$.fs.list`, `$.command.register` + `command.run`, `ui.close` (com `.catch`) e `turn.complete`.
+- Ao mudar o código de um mod, rode o `claude plugin validate` e confira se as saídas citadas no capítulo continuam iguais.
+
+## Roteiro
+
+1. Anatomia de um mod: pronto.
+2. `status-sessao`: dois indicadores abaixo do prompt (uso da janela de 5h e uso da janela de contexto). Pronto.
+3. `arvore-arquivos`: botão acima do prompt + `/arvore` que abrem um painel com a árvore de arquivos. Pronto.
+4. Distribuição via GitHub: `.claude-plugin/marketplace.json` + `/plugin install <mod> --marketplace <owner>/<repo>`. Pronto. O repositório ainda não foi criado no GitHub. O `<dono>` nos docs é um placeholder.

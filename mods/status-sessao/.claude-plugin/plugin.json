@@ -1,0 +1,5 @@
+{
+  "name": "status-sessao",
+  "version": "0.1.0",
+  "description": "Mostra abaixo do prompt o uso da sessão (limite de 5h) e o uso da janela de contexto."
+}
