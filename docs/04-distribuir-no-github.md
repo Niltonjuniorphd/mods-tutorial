@@ -40,7 +40,7 @@ Não confunda os dois arquivos:
     {
       "name": "status-sessao",
       "source": "./mods/status-sessao",
-      "description": "Mostra abaixo do prompt o uso da sessão (limite de 5h) e o uso da janela de contexto."
+      "description": "Mostra na linha de dicas abaixo do prompt o uso da sessão (limite de 5h) e o uso da janela de contexto."
     },
     {
       "name": "arvore-arquivos",
