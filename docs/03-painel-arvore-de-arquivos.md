@@ -348,6 +348,32 @@ on('turn.complete', async ($, e, next) => {
 - O **`.catch`** é uma rede de segurança. Se o hook der erro, `next(e)` deixa o painel fechar mesmo assim. O `validate` avisa (`gating hook without .catch`) quando um hook que pode bloquear uma ação não tem essa rede.
 - **`turn.complete`** roda no fim de cada resposta do Claude. Ele pode ter criado, apagado ou mudado arquivos, então o mod relê a árvore e pergunta ao git de novo. As cores se atualizam sozinhas.
 
+### 5g'. Sobreviver ao `/clear`
+
+```ts
+// O $.state é da conversa: o /clear começa outra, o painel fecha e estaAberto volta a false.
+// Esta variável do módulo sobrevive ao /clear e lembra se o painel deve voltar.
+let reabrirDepoisDoClear = false
+
+on('session.end', async ($, e, next) => {
+  if (e.reason === 'clear') reabrirDepoisDoClear = await read($, estaAberto)
+  return next(e)
+})
+
+on('classic.SessionStart', async ($, e, next) => {
+  if (e.source === 'clear' && reabrirDepoisDoClear) {
+    reabrirDepoisDoClear = false
+    await abrir($)
+  }
+  return next(e)
+})
+```
+
+O `/clear` começa uma conversa nova no mesmo processo. O painel fecha e os átomos em `$.state` voltam ao valor inicial, então o `estaAberto` da conversa nova é `false`. A variável `reabrirDepoisDoClear` fica fora do `register`, no módulo, que continua carregado depois do `/clear`.
+
+- **`session.end`** com `e.reason === 'clear'` roda antes da troca, quando `estaAberto` ainda tem o valor antigo. O hook anota se o painel estava aberto.
+- **`classic.SessionStart`** com `e.source === 'clear'` roda no começo da conversa nova (o `session.start` não roda de novo). Se o painel estava aberto, `abrir()` relê a árvore, abre o painel e marca `estaAberto`. As pastas abertas antes do `/clear` voltam fechadas, porque `abertas` também foi zerado.
+
 ### 5h. O comando `/arvore`
 
 ```ts
@@ -377,7 +403,7 @@ O `--plugin-dir` pode ser repetido para carregar os dois mods juntos.
 O `validate` deve listar, entre outras linhas:
 
 ```
-./register.tsx hooks: session.start, command.run{command=arvore}, ui.render{component=SessionMode}, ui.render{component=Pane, requestId=arvore} ..., ui.close, turn.complete
+./register.tsx hooks: session.start, command.run{command=arvore}, ui.render{component=SessionMode}, ui.render{component=Pane, requestId=arvore} ..., ui.close, turn.complete, session.end, classic.SessionStart
 ./register.tsx calls: $.command.register, $.fs.list (via montarArvore), $.process.run (via lerGit), $.prompt.fill (via mencionar), ...
 ./register.tsx state writes: arvore-arquivos.abertas, arvore-arquivos.estaAberto, arvore-arquivos.linhas, arvore-arquivos.raiz
 ```

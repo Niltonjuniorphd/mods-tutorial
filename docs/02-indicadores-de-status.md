@@ -151,14 +151,31 @@ As duas devolvem uma `Promise`: o hook que as chama precisa ser `async` e usar `
 
 `custo`, `custoInicio`, `cache` e `gravado` guardam números, não texto: o texto de `tarefa` e `cache-hit` é montado na hora do desenho. Assim, quando um `/clear` muda o início da tarefa, a linha mostra `tarefa ~$0.00` na hora, sem esperar os próximos números.
 
-### 4d. Os cinco hooks
+### 4d. Os seis hooks
 
 ```ts
+// Lê os números atuais e guarda: usado no início da sessão e depois de um /clear.
+async function guardarAgora($: EngineInterface) {
+  const usage = await $.session.usage()
+  await update($, texto, () => montar(usage.rateLimits, usage.context))
+  await update($, custo, () => usage.cost?.usd ?? null)
+}
+
+// O $.state é da conversa: o /clear começa outra e os valores voltam ao inicial.
+// Esta variável do módulo sobrevive ao /clear e leva o início da tarefa para a conversa nova.
+let inicioDaProxima = 0
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    const usage = await $.session.usage()
-    await update($, texto, () => montar(usage.rateLimits, usage.context))
-    await update($, custo, () => usage.cost?.usd ?? null)
+    await guardarAgora($)
+    return next(e)
+  })
+
+  on('classic.SessionStart', async ($, e, next) => {
+    if (e.source === 'clear') {
+      await update($, custoInicio, () => inicioDaProxima)
+      await guardarAgora($)
+    }
     return next(e)
   })
 
@@ -179,8 +196,8 @@ export const register: Register = on => {
 
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear') {
-      const atual = await read($, custo)
-      await update($, custoInicio, () => atual ?? 0)
+      inicioDaProxima = (await read($, custo)) ?? 0
+      await update($, custoInicio, () => inicioDaProxima)
       await update($, cache, () => null)
       await update($, gravado, () => null)
     }
@@ -197,11 +214,16 @@ export const register: Register = on => {
 }
 ```
 
-- **`session.start`** roda quando a sessão começa e a cada recarga do mod. O hook *pede* os números com `$.session.usage()` e os guarda.
+`EngineInterface`, o tipo do `$`, entra no `import type` do começo do arquivo, ao lado de `Register`.
+
+- **`session.start`** roda quando a sessão começa e a cada recarga do mod. O hook *pede* os números com `$.session.usage()` e os guarda (`guardarAgora`).
+- **`classic.SessionStart`** é o evento `SessionStart` dos hooks clássicos (os do `settings.json`), que um mod também pode ouvir. Depois de um `/clear`, ele chega com `e.source === 'clear'`. É a única forma de o mod saber que a conversa nova começou, porque o `session.start` não roda de novo. Veja o quadro abaixo.
 - **`session.measure`** é disparado pelo Claude Code quando os números mudam: depois de cada turno, quando uma janela de uso sobe um ponto inteiro ou quando o custo cresce. Os números já chegam em `e`, então o hook não precisa pedir nada.
 - **`turn.complete`** roda no fim de cada turno e guarda a taxa de acerto do cache e os tokens gravados (`cache_creation_input_tokens`). `e.usage` pode faltar (um turno interrompido antes da resposta, por exemplo), por isso o `if`.
-- **`session.end`** roda quando a conversa termina. Um `/clear` chega aqui com `e.reason === 'clear'`, e nenhum `session.start` vem depois dele: a conversa acaba, mas o processo continua. O hook guarda o custo daquele momento como início da próxima tarefa e apaga os números de cache do turno anterior.
+- **`session.end`** roda quando a conversa termina. Um `/clear` chega aqui com `e.reason === 'clear'`. O hook guarda o custo daquele momento como início da próxima tarefa e apaga os números de cache do turno anterior.
 - **`ui.render` em `PromptHint`** é chamado quando o Claude Code desenha a linha de dicas abaixo do prompt. `e.props.tail` é um texto que o Claude Code desenha, apagado, no fim dessa linha, sem trocar o que ela já mostra. O hook copia `e` com um `tail` novo e o passa para `next`, que desenha a linha. O Claude Code põe um `·` entre a linha e o `tail`, então o texto não precisa começar com separador. Antes dos primeiros números, `t` é `''` e o hook passa `e` sem mudança.
+
+> **O que o `/clear` apaga.** O `/clear` encerra a conversa e o processo continua com outro id de sessão. Os valores em `$.state` são da conversa: na nova, todos os átomos voltam ao valor inicial. Sem o hook `classic.SessionStart`, `texto` voltava a `''` e os indicadores sumiam até o `session.measure` do primeiro turno. Por isso o início da tarefa passa por `inicioDaProxima`, uma variável do módulo: ela sobrevive ao `/clear` (o módulo continua carregado), mas não a uma recarga do mod.
 
 > Na versão 0.1.0 o mod usava `$.ui.status(texto)`. Essa chamada é mais simples, mas desenha uma linha própria, acima da linha de dicas. Com `tail`, tudo fica numa linha só.
 
@@ -215,15 +237,15 @@ claude --plugin-dir mods/status-sessao
 O `validate` deve listar:
 
 ```
-./register.ts hooks: session.start, session.measure, turn.complete, session.end, ui.render{component=PromptHint}
-./register.ts calls: $.session.usage, $.state.get, $.state.set
+./register.ts hooks: session.start, classic.SessionStart, session.measure, turn.complete, session.end, ui.render{component=PromptHint}
+./register.ts calls: $.session.usage (via guardarAgora), $.state.get, $.state.set
 ./register.ts state writes: status-sessao.cache, status-sessao.custo, status-sessao.custoInicio, status-sessao.gravado, status-sessao.texto
 ./register.ts state reads: status-sessao.cache, status-sessao.custo, status-sessao.custoInicio, status-sessao.gravado, status-sessao.texto
 ```
 
 `read` e `update` aparecem como `$.state.get` e `$.state.set`, que são as chamadas que eles fazem por baixo.
 
-Na sessão aberta, mande qualquer mensagem. Quando a resposta terminar, os números são atualizados. Depois digite `/clear`: `tarefa` volta para `~$0.00` e `cache-hit` para `--`.
+Na sessão aberta, mande qualquer mensagem. Quando a resposta terminar, os números são atualizados. Depois digite `/clear`: os indicadores continuam na linha, `tarefa` volta para `~$0.00` e `cache-hit` para `--`.
 
 ## Para experimentar
 

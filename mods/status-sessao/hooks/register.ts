@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { Register, SessionContextUsage, SessionRateLimit, TurnUsage } from 'claude-code'
+import type { EngineInterface, Register, SessionContextUsage, SessionRateLimit, TurnUsage } from 'claude-code'
 
 // Formata um número de tokens de forma curta: 1234 -> "1.2k", 200000 -> "200k", 1000000 -> "1M".
 // O "+" na frente tira o ".0" que sobra de toFixed: "1.0" -> 1 -> "1M".
@@ -50,12 +50,30 @@ const gravado = atom({ plugin: 'status-sessao', key: 'gravado' } as const, null)
 const montar = (limites: SessionRateLimit[], ctx: SessionContextUsage) =>
   `${indicadorJanela(limites, 'five_hour', 'sessão')} | ${indicadorJanela(limites, 'seven_day', 'semana')} | ${indicadorContexto(ctx)}`
 
+// Lê os números atuais e guarda: usado no início da sessão e depois de um /clear.
+async function guardarAgora($: EngineInterface) {
+  const usage = await $.session.usage()
+  await update($, texto, () => montar(usage.rateLimits, usage.context))
+  await update($, custo, () => usage.cost?.usd ?? null)
+}
+
+// O $.state é da conversa: o /clear começa outra e os valores voltam ao inicial.
+// Esta variável do módulo sobrevive ao /clear e leva o início da tarefa para a conversa nova.
+let inicioDaProxima = 0
+
 export const register: Register = on => {
   // Ao iniciar a sessão (e a cada recarga do mod), guarda os valores atuais.
   on('session.start', async ($, e, next) => {
-    const usage = await $.session.usage()
-    await update($, texto, () => montar(usage.rateLimits, usage.context))
-    await update($, custo, () => usage.cost?.usd ?? null)
+    await guardarAgora($)
+    return next(e)
+  })
+
+  // Depois de um /clear não vem session.start: vem o SessionStart dos hooks clássicos, com source 'clear'.
+  on('classic.SessionStart', async ($, e, next) => {
+    if (e.source === 'clear') {
+      await update($, custoInicio, () => inicioDaProxima)
+      await guardarAgora($)
+    }
     return next(e)
   })
 
@@ -79,8 +97,8 @@ export const register: Register = on => {
   // Um /clear encerra a conversa com reason 'clear': a tarefa seguinte começa aqui.
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear') {
-      const atual = await read($, custo)
-      await update($, custoInicio, () => atual ?? 0)
+      inicioDaProxima = (await read($, custo)) ?? 0
+      await update($, custoInicio, () => inicioDaProxima)
       await update($, cache, () => null)
       await update($, gravado, () => null)
     }

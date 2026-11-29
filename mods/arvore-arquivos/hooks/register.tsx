@@ -113,6 +113,10 @@ async function fechar($: EngineInterface) {
   await update($, estaAberto, () => false)
 }
 
+// O $.state é da conversa: o /clear começa outra, o painel fecha e estaAberto volta a false.
+// Esta variável do módulo sobrevive ao /clear e lembra se o painel deve voltar.
+let reabrirDepoisDoClear = false
+
 export const register: Register = on => {
   // 1. Registra o comando /arvore.
   on('session.start', async ($, e, next) => {
@@ -197,6 +201,21 @@ export const register: Register = on => {
   // 5. Depois de cada turno o Claude pode ter criado ou mudado arquivos: relê a árvore e o git.
   on('turn.complete', async ($, e, next) => {
     if (await read($, estaAberto)) await atualizar($)
+    return next(e)
+  })
+
+  // 6. No /clear, lembra se o painel estava aberto; na conversa nova, abre de novo.
+  //    Depois de um /clear não vem session.start: vem o SessionStart dos hooks clássicos, com source 'clear'.
+  on('session.end', async ($, e, next) => {
+    if (e.reason === 'clear') reabrirDepoisDoClear = await read($, estaAberto)
+    return next(e)
+  })
+
+  on('classic.SessionStart', async ($, e, next) => {
+    if (e.source === 'clear' && reabrirDepoisDoClear) {
+      reabrirDepoisDoClear = false
+      await abrir($)
+    }
     return next(e)
   })
 }
