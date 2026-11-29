@@ -1,39 +1,77 @@
 import { atom, read, update } from 'claude-code'
-import type { Register, SessionContextUsage, SessionRateLimit } from 'claude-code'
+import type { Register, SessionContextUsage, SessionRateLimit, TurnUsage } from 'claude-code'
 
 // Formata um número de tokens de forma curta: 1234 -> "1.2k", 200000 -> "200k".
 const curto = (n: number) =>
   n >= 1000 ? `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k` : `${n}`
 
-// Indicador 1: quanto da janela de uso de 5 horas (o "limite da sessão") já foi usado.
-const indicadorSessao = (limites: SessionRateLimit[]) => {
-  const sessao = limites.find(l => l.kind === 'five_hour')
-  return sessao ? `sessão ${sessao.percentUsed}%` : 'sessão --'
+// Indicadores 1 e 2: quanto de uma janela de uso já foi gasto.
+// 'five_hour' é a janela de 5 horas (o "limite da sessão"); 'seven_day', a semanal.
+const indicadorJanela = (limites: SessionRateLimit[], kind: string, rotulo: string) => {
+  const janela = limites.find(l => l.kind === kind)
+  return janela ? `${rotulo} ${janela.percentUsed}%` : `${rotulo} --`
 }
 
-// Indicador 2: quantos tokens a janela de contexto está usando, do total disponível.
+// Indicador 3: quantos tokens a janela de contexto está usando, do total disponível.
 const indicadorContexto = (ctx: SessionContextUsage) =>
   ctx.tokens === undefined
     ? `contexto --/${curto(ctx.window)}`
     : `contexto ${curto(ctx.tokens)}/${curto(ctx.window)} (${ctx.percent ?? 0}%)`
 
-// O texto dos dois indicadores, guardado em $.state para o desenho ler.
+// Indicador 4: quanto a tarefa atual custou desde o último /clear (uma estimativa, por isso o "~").
+// Se o Claude Code zerou o total no /clear, ele fica menor que o início guardado:
+// nesse caso o total já é o custo da tarefa.
+const indicadorTarefa = (custo: number | null, inicio: number) =>
+  custo === null ? 'tarefa --' : `tarefa ~$${(custo < inicio ? custo : custo - inicio).toFixed(2)}`
+
+// Indicador 5: quanto da entrada do último turno veio do cache (lido com desconto).
+const indicadorCache = (pct: number | null) => (pct === null ? 'cache --' : `cache ${pct}%`)
+
+// Parte da entrada que veio do cache, de 0 a 100; null se o turno não leu nada.
+const taxaCache = (u: TurnUsage) => {
+  const total = u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
+  return total === 0 ? null : Math.round((u.cache_read_input_tokens / total) * 100)
+}
+
+// Os valores guardados em $.state para o desenho ler (contrato em types/index.d.ts).
 const texto = atom({ plugin: 'status-sessao', key: 'texto' } as const, '')
+const custo = atom({ plugin: 'status-sessao', key: 'custo' } as const, null)
+const custoInicio = atom({ plugin: 'status-sessao', key: 'custoInicio' } as const, 0)
+const cache = atom({ plugin: 'status-sessao', key: 'cache' } as const, null)
 
 const montar = (limites: SessionRateLimit[], ctx: SessionContextUsage) =>
-  `${indicadorSessao(limites)} | ${indicadorContexto(ctx)}`
+  `${indicadorJanela(limites, 'five_hour', 'sessão')} | ${indicadorJanela(limites, 'seven_day', 'semana')} | ${indicadorContexto(ctx)}`
 
 export const register: Register = on => {
   // Ao iniciar a sessão (e a cada recarga do mod), guarda os valores atuais.
   on('session.start', async ($, e, next) => {
-    const { context, rateLimits } = await $.session.usage()
-    await update($, texto, () => montar(rateLimits, context))
+    const usage = await $.session.usage()
+    await update($, texto, () => montar(usage.rateLimits, usage.context))
+    await update($, custo, () => usage.cost?.usd ?? null)
     return next(e)
   })
 
   // O motor dispara 'session.measure' quando os números mudam (após cada turno).
   on('session.measure', async ($, e, next) => {
     await update($, texto, () => montar(e.rateLimits, e.context))
+    await update($, custo, () => e.cost?.usd ?? null)
+    return next(e)
+  })
+
+  // Ao fim de cada turno, 'e.usage' traz os tokens de entrada, lidos do cache ou não.
+  on('turn.complete', async ($, e, next) => {
+    const u = e.usage
+    if (u) await update($, cache, () => taxaCache(u))
+    return next(e)
+  })
+
+  // Um /clear encerra a conversa com reason 'clear': a tarefa seguinte começa aqui.
+  on('session.end', async ($, e, next) => {
+    if (e.reason === 'clear') {
+      const atual = await read($, custo)
+      await update($, custoInicio, () => atual ?? 0)
+      await update($, cache, () => null)
+    }
     return next(e)
   })
 
@@ -41,6 +79,9 @@ export const register: Register = on => {
   // 'tail' acrescenta texto no fim dela, na mesma linha, sem apagar o que o motor desenha.
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
     const t = await read($, texto)
-    return t ? next({ ...e, props: { ...e.props, tail: t } }) : next(e)
+    if (!t) return next(e)
+    const tarefa = indicadorTarefa(await read($, custo), await read($, custoInicio))
+    const c = indicadorCache(await read($, cache))
+    return next({ ...e, props: { ...e.props, tail: `${t} | ${tarefa} | ${c}` } })
   })
 }

@@ -1,13 +1,16 @@
 # 2. Indicadores de status abaixo do prompt
 
-Neste capítulo você vai construir o mod [`status-sessao`](../mods/status-sessao). Ele acrescenta dois indicadores no fim da linha de dicas que o Claude Code já desenha abaixo do prompt (a do `? for shortcuts` e do modo de permissão). O Claude Code separa o que já estava na linha dos indicadores com `·`, e os dois indicadores são separados entre si por `|`:
+Neste capítulo você vai construir o mod [`status-sessao`](../mods/status-sessao). Ele acrescenta cinco indicadores no fim da linha de dicas que o Claude Code já desenha abaixo do prompt (a do `? for shortcuts` e do modo de permissão). O Claude Code separa o que já estava na linha dos indicadores com `·`, e os indicadores são separados entre si por `|`:
 
 ```
-? for shortcuts · sessão 23% | contexto 41.2k/200k (21%)
+? for shortcuts · sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache 94%
 ```
 
 1. **sessão**: quanto da janela de uso de 5 horas da sua assinatura já foi gasto.
-2. **contexto**: quantos tokens a conversa ocupa na janela de contexto do modelo, do total disponível.
+2. **semana**: quanto da janela de uso semanal (7 dias) já foi gasto.
+3. **contexto**: quantos tokens a conversa ocupa na janela de contexto do modelo, do total disponível.
+4. **tarefa**: quanto a tarefa atual custou desde o último `/clear`, em dólares. É uma estimativa (por isso o `~`): em assinatura, é o quanto o mesmo uso custaria na API, não o que você paga. Serve para comparar uma tarefa com outra: tarefas parecidas com custos muito diferentes pedem atenção.
+5. **cache**: quanto da entrada do último turno veio do cache de prompt, que custa uma fração do preço normal. Perto de 100% é o normal no meio de uma tarefa. Um número baixo quer dizer que o contexto foi pago de novo por inteiro: depois de uma pausa de mais de 5 minutos, de uma troca de modelo no meio da tarefa ou logo depois de um `/clear`.
 
 ## Passo 1: criar as pastas
 
@@ -22,9 +25,9 @@ mkdir -p mods/status-sessao/.claude-plugin mods/status-sessao/hooks mods/status-
 ```json
 {
   "name": "status-sessao",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "license": "MIT",
-  "description": "Mostra na linha de dicas abaixo do prompt o uso da sessão (limite de 5h) e o uso da janela de contexto.",
+  "description": "Mostra na linha de dicas abaixo do prompt o uso da sessão (limite de 5h), o uso semanal, o uso da janela de contexto, o custo da tarefa desde o /clear e o aproveitamento do cache.",
   "types": "./types/index.d.ts"
 }
 ```
@@ -41,7 +44,7 @@ O campo `types` aponta para o contrato do Passo 3b.
 
 ## Passo 3b: o contrato do estado
 
-O texto dos indicadores é calculado num hook e desenhado em outro. Para passar o valor de um para o outro, o mod o guarda em `$.state`. Todo valor em `$.state` precisa de um contrato, `mods/status-sessao/types/index.d.ts`:
+Os números chegam em hooks diferentes e são desenhados em outro. Para passar os valores de um para o outro, o mod os guarda em `$.state`. Todo valor em `$.state` precisa de um contrato, `mods/status-sessao/types/index.d.ts`:
 
 ```ts
 // Contrato dos valores que o mod guarda em $.state.
@@ -49,7 +52,10 @@ O texto dos indicadores é calculado num hook e desenhado em outro. Para passar 
 declare module 'claude-code' {
   interface PluginState {
     'status-sessao': {
-      texto: string // "sessão 23% | contexto 41.2k/200k (21%)", ou '' antes dos números
+      texto: string // "sessão 23% | semana 9% | contexto 41.2k/200k (21%)", ou '' antes dos números
+      custo: number | null // custo total da sessão em US$ (estimativa), ou null antes do primeiro número
+      custoInicio: number // o custo total no último /clear: onde a tarefa atual começou
+      cache: number | null // % da entrada do último turno lida do cache, ou null antes do primeiro turno
     }
   }
 }
@@ -66,7 +72,7 @@ O arquivo completo está em [`mods/status-sessao/hooks/register.ts`](../mods/sta
 `$.session.usage()` devolve os mesmos números que a status line do Claude Code usa:
 
 ```ts
-const { context, rateLimits } = await $.session.usage()
+const usage = await $.session.usage()
 ```
 
 | Campo | Significado |
@@ -75,66 +81,116 @@ const { context, rateLimits } = await $.session.usage()
 | `context.window` | tamanho da janela de contexto do modelo |
 | `context.percent` | `tokens / window` em %, de 0 a 100 |
 | `rateLimits` | lista de janelas de uso. Cada uma tem `kind` (`five_hour`, `seven_day`) e `percentUsed` |
+| `cost.usd` | custo total da sessão em dólares, o mesmo que `/cost` mostra. É uma estimativa, não a cobrança |
 
 A lista `rateLimits` fica vazia se você não usa uma assinatura ou se nenhuma resposta chegou ainda. Por isso o mod mostra `--` nesses casos.
+
+O cache vem de outro lugar: o evento `turn.complete`, no fim de cada turno, traz em `e.usage` os tokens de entrada do turno, separados em três:
+
+| Campo | Significado |
+|-------|-------------|
+| `input_tokens` | entrada paga pelo preço normal |
+| `cache_read_input_tokens` | entrada lida do cache, com desconto |
+| `cache_creation_input_tokens` | entrada gravada no cache agora, para os próximos turnos lerem |
 
 ### 4b. Funções que montam o texto
 
 ```ts
-const indicadorSessao = (limites: SessionRateLimit[]) => {
-  const sessao = limites.find(l => l.kind === 'five_hour')
-  return sessao ? `sessão ${sessao.percentUsed}%` : 'sessão --'
+const indicadorJanela = (limites: SessionRateLimit[], kind: string, rotulo: string) => {
+  const janela = limites.find(l => l.kind === kind)
+  return janela ? `${rotulo} ${janela.percentUsed}%` : `${rotulo} --`
 }
 
 const indicadorContexto = (ctx: SessionContextUsage) =>
   ctx.tokens === undefined
     ? `contexto --/${curto(ctx.window)}`
     : `contexto ${curto(ctx.tokens)}/${curto(ctx.window)} (${ctx.percent ?? 0}%)`
+
+const indicadorTarefa = (custo: number | null, inicio: number) =>
+  custo === null ? 'tarefa --' : `tarefa ~$${(custo < inicio ? custo : custo - inicio).toFixed(2)}`
+
+const indicadorCache = (pct: number | null) => (pct === null ? 'cache --' : `cache ${pct}%`)
+
+const taxaCache = (u: TurnUsage) => {
+  const total = u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
+  return total === 0 ? null : Math.round((u.cache_read_input_tokens / total) * 100)
+}
 ```
 
 São funções comuns, sem nada do Claude Code. Separar o texto assim deixa os hooks curtos.
 
-### 4c. O átomo que guarda o texto
+- **`indicadorJanela`** serve para as duas janelas de uso: recebe a lista, o `kind` que procura e o rótulo que aparece na tela. `indicadorJanela(limites, 'five_hour', 'sessão')` dá `sessão 23%`, e `indicadorJanela(limites, 'seven_day', 'semana')` dá `semana 9%`.
+- **`indicadorTarefa`** subtrai do custo total o custo no último `/clear`. Se o total ficou *menor* que esse início, o Claude Code zerou o total no `/clear`, e o total já é o custo da tarefa.
+- **`taxaCache`** é a parte lida do cache dividida pela entrada inteira do turno.
+
+### 4c. Os átomos que guardam os valores
 
 ```ts
 import { atom, read, update } from 'claude-code'
 
 const texto = atom({ plugin: 'status-sessao', key: 'texto' } as const, '')
+const custo = atom({ plugin: 'status-sessao', key: 'custo' } as const, null)
+const custoInicio = atom({ plugin: 'status-sessao', key: 'custoInicio' } as const, 0)
+const cache = atom({ plugin: 'status-sessao', key: 'cache' } as const, null)
 
 const montar = (limites: SessionRateLimit[], ctx: SessionContextUsage) =>
-  `${indicadorSessao(limites)} | ${indicadorContexto(ctx)}`
+  `${indicadorJanela(limites, 'five_hour', 'sessão')} | ${indicadorJanela(limites, 'seven_day', 'semana')} | ${indicadorContexto(ctx)}`
 ```
 
-- **`atom(ref, inicial)`** dá nome a um valor em `$.state`: o plugin, a chave (a mesma do contrato) e o valor antes da primeira escrita (`''`).
+- **`atom(ref, inicial)`** dá nome a um valor em `$.state`: o plugin, a chave (a mesma do contrato) e o valor antes da primeira escrita.
 - **`update($, atom, fn)`** grava um valor novo. Tudo o que leu esse átomo é desenhado de novo.
-- **`read($, atom)`** lê o valor dentro de um desenho.
+- **`read($, atom)`** lê o valor guardado.
 
-As duas devolvem uma `Promise`: o hook que as chama precisa ser `async` e usar `await`. Sem o `await`, `read` entrega a `Promise` em vez do texto, e a linha mostra `[object Promise]`.
+As duas devolvem uma `Promise`: o hook que as chama precisa ser `async` e usar `await`. Sem o `await`, `read` entrega a `Promise` em vez do valor, e a linha mostra `[object Promise]`.
 
-### 4d. Os três hooks
+`custo`, `custoInicio` e `cache` guardam números, não texto: o texto de `tarefa` e `cache` é montado na hora do desenho. Assim, quando um `/clear` muda o início da tarefa, a linha mostra `tarefa ~$0.00` na hora, sem esperar os próximos números.
+
+### 4d. Os cinco hooks
 
 ```ts
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    const { context, rateLimits } = await $.session.usage()
-    await update($, texto, () => montar(rateLimits, context))
+    const usage = await $.session.usage()
+    await update($, texto, () => montar(usage.rateLimits, usage.context))
+    await update($, custo, () => usage.cost?.usd ?? null)
     return next(e)
   })
 
   on('session.measure', async ($, e, next) => {
     await update($, texto, () => montar(e.rateLimits, e.context))
+    await update($, custo, () => e.cost?.usd ?? null)
+    return next(e)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    const u = e.usage
+    if (u) await update($, cache, () => taxaCache(u))
+    return next(e)
+  })
+
+  on('session.end', async ($, e, next) => {
+    if (e.reason === 'clear') {
+      const atual = await read($, custo)
+      await update($, custoInicio, () => atual ?? 0)
+      await update($, cache, () => null)
+    }
     return next(e)
   })
 
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
     const t = await read($, texto)
-    return t ? next({ ...e, props: { ...e.props, tail: t } }) : next(e)
+    if (!t) return next(e)
+    const tarefa = indicadorTarefa(await read($, custo), await read($, custoInicio))
+    const c = indicadorCache(await read($, cache))
+    return next({ ...e, props: { ...e.props, tail: `${t} | ${tarefa} | ${c}` } })
   })
 }
 ```
 
-- **`session.start`** roda quando a sessão começa e a cada recarga do mod. O hook *pede* os números com `$.session.usage()` e guarda o texto.
-- **`session.measure`** é disparado pelo Claude Code quando os números mudam: depois de cada turno, ou quando uma janela de uso sobe um ponto inteiro. Os números já chegam em `e`, então o hook não precisa pedir nada.
+- **`session.start`** roda quando a sessão começa e a cada recarga do mod. O hook *pede* os números com `$.session.usage()` e os guarda.
+- **`session.measure`** é disparado pelo Claude Code quando os números mudam: depois de cada turno, quando uma janela de uso sobe um ponto inteiro ou quando o custo cresce. Os números já chegam em `e`, então o hook não precisa pedir nada.
+- **`turn.complete`** roda no fim de cada turno. `e.usage` pode faltar (um turno interrompido antes da resposta, por exemplo), por isso o `if`.
+- **`session.end`** roda quando a conversa termina. Um `/clear` chega aqui com `e.reason === 'clear'`, e nenhum `session.start` vem depois dele: a conversa acaba, mas o processo continua. O hook guarda o custo daquele momento como início da próxima tarefa e apaga o cache do turno anterior.
 - **`ui.render` em `PromptHint`** é chamado quando o Claude Code desenha a linha de dicas abaixo do prompt. `e.props.tail` é um texto que o Claude Code desenha, apagado, no fim dessa linha, sem trocar o que ela já mostra. O hook copia `e` com um `tail` novo e o passa para `next`, que desenha a linha. O Claude Code põe um `·` entre a linha e o `tail`, então o texto não precisa começar com separador. Antes dos primeiros números, `t` é `''` e o hook passa `e` sem mudança.
 
 > Na versão 0.1.0 o mod usava `$.ui.status(texto)`. Essa chamada é mais simples, mas desenha uma linha própria, acima da linha de dicas. Com `tail`, tudo fica numa linha só.
@@ -149,19 +205,19 @@ claude --plugin-dir mods/status-sessao
 O `validate` deve listar:
 
 ```
-./register.ts hooks: session.start, session.measure, ui.render{component=PromptHint}
+./register.ts hooks: session.start, session.measure, turn.complete, session.end, ui.render{component=PromptHint}
 ./register.ts calls: $.session.usage, $.state.get, $.state.set
-./register.ts state writes: status-sessao.texto
-./register.ts state reads: status-sessao.texto
+./register.ts state writes: status-sessao.cache, status-sessao.custo, status-sessao.custoInicio, status-sessao.texto
+./register.ts state reads: status-sessao.cache, status-sessao.custo, status-sessao.custoInicio, status-sessao.texto
 ```
 
 `read` e `update` aparecem como `$.state.get` e `$.state.set`, que são as chamadas que eles fazem por baixo.
 
-Na sessão aberta, mande qualquer mensagem. Quando a resposta terminar, os números são atualizados.
+Na sessão aberta, mande qualquer mensagem. Quando a resposta terminar, os números são atualizados. Depois digite `/clear`: `tarefa` volta para `~$0.00` e `cache` para `--`.
 
 ## Para experimentar
 
-- Troque `'five_hour'` por `'seven_day'` para ver a janela semanal.
-- Use `$.ui.toast(...)` dentro de `session.measure` para avisar quando `context.percent` passar de 80.
+- Mostre quando a janela semanal recomeça: cada item de `rateLimits` tem `resetsAt`, uma data em ISO 8601.
+- Use `$.ui.toast(...)` dentro de `session.measure` para avisar quando `context.percent` passar de 50: sinal de que a tarefa cresceu demais e um `/clear` sai mais barato.
 
 Próximo: [3. Painel lateral com a árvore de arquivos](03-painel-arvore-de-arquivos.md).
