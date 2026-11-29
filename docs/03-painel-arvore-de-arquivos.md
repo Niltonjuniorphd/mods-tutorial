@@ -71,6 +71,7 @@ O `tsconfig.json` (uma linha, `"extends": "./.claude-plugin/types/tsconfig.json"
 {
   "name": "arvore-arquivos",
   "version": "0.3.1",
+  "author": { "name": "Nilton" },
   "license": "MIT",
   "description": "Um botão azul abaixo do prompt abre um painel à direita com a árvore de arquivos do projeto: pastas que abrem e fecham, cores do git e arquivos que se citam no prompt.",
   "types": "./types/index.d.ts"

@@ -26,13 +26,14 @@ mkdir -p mods/status-sessao/.claude-plugin mods/status-sessao/hooks mods/status-
 {
   "name": "status-sessao",
   "version": "0.5.1",
+  "author": { "name": "Nilton" },
   "license": "MIT",
   "description": "Mostra na linha de dicas abaixo do prompt o uso da sessão (limite de 5h), o uso semanal, o uso da janela de contexto, o custo da tarefa desde o /clear e o cache-hit com os tokens gravados no cache.",
   "types": "./types/index.d.ts"
 }
 ```
 
-O campo `types` aponta para o contrato do Passo 3b.
+O campo `types` aponta para o contrato do Passo 3b. O `author` diz quem fez o mod; sem ele, o `validate` avisa `No author information provided`.
 
 ## Passo 3: o ponto de entrada
 

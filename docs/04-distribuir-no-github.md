@@ -70,10 +70,10 @@ Rodado na raiz, o `validate` lê o `marketplace.json`, segue cada `source` e val
 Validating marketplace manifest: .../.claude-plugin/marketplace.json
 Validating hooks: .../mods/status-sessao/hooks/hooks.json
 Validating hooks: .../mods/arvore-arquivos/hooks/hooks.json
-✔ Validation passed with warnings
+✔ Validation passed
 ```
 
-Os avisos `author` são opcionais. Você pode adicionar `"author": { "name": "..." }` em cada `plugin.json`.
+Se um `plugin.json` não tiver `author`, o resultado é `Validation passed with warnings`, com o aviso `No author information provided`. O campo é opcional, mas os dois mods deste repositório o têm: `"author": { "name": "Nilton" }`.
 
 ## Passo 3: testar a instalação antes de publicar
 
