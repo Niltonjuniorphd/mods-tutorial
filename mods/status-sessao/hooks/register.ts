@@ -1,9 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { Register, SessionContextUsage, SessionRateLimit, TurnUsage } from 'claude-code'
 
-// Formata um número de tokens de forma curta: 1234 -> "1.2k", 200000 -> "200k".
+// Formata um número de tokens de forma curta: 1234 -> "1.2k", 200000 -> "200k", 1000000 -> "1M".
+// O "+" na frente tira o ".0" que sobra de toFixed: "1.0" -> 1 -> "1M".
 const curto = (n: number) =>
-  n >= 1000 ? `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k` : `${n}`
+  n >= 1_000_000
+    ? `${+(n / 1_000_000).toFixed(1)}M`
+    : n >= 1000
+      ? `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k`
+      : `${n}`
 
 // Indicadores 1 e 2: quanto de uma janela de uso já foi gasto.
 // 'five_hour' é a janela de 5 horas (o "limite da sessão"); 'seven_day', a semanal.
@@ -24,13 +29,15 @@ const indicadorContexto = (ctx: SessionContextUsage) =>
 const indicadorTarefa = (custo: number | null, inicio: number) =>
   custo === null ? 'tarefa --' : `tarefa ~$${(custo < inicio ? custo : custo - inicio).toFixed(2)}`
 
-// Indicador 5: quanto da entrada do último turno veio do cache (lido com desconto).
-const indicadorCache = (pct: number | null) => (pct === null ? 'cache --' : `cache ${pct}%`)
+// Indicador 5: quanto da entrada do último turno veio do cache (lido com desconto),
+// e entre parênteses quantos tokens o turno gravou no cache, se gravou algum.
+const indicadorCache = (pct: number | null, gravado: number | null) =>
+  pct === null ? 'cache-hit --' : `cache-hit ${pct.toFixed(1)}%${gravado ? ` (+${curto(gravado)})` : ''}`
 
-// Parte da entrada que veio do cache, de 0 a 100; null se o turno não leu nada.
+// Parte da entrada que veio do cache, de 0 a 100 com uma casa decimal; null se o turno não leu nada.
 const taxaCache = (u: TurnUsage) => {
   const total = u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
-  return total === 0 ? null : Math.round((u.cache_read_input_tokens / total) * 100)
+  return total === 0 ? null : Math.round((u.cache_read_input_tokens / total) * 1000) / 10
 }
 
 // Os valores guardados em $.state para o desenho ler (contrato em types/index.d.ts).
@@ -38,6 +45,7 @@ const texto = atom({ plugin: 'status-sessao', key: 'texto' } as const, '')
 const custo = atom({ plugin: 'status-sessao', key: 'custo' } as const, null)
 const custoInicio = atom({ plugin: 'status-sessao', key: 'custoInicio' } as const, 0)
 const cache = atom({ plugin: 'status-sessao', key: 'cache' } as const, null)
+const gravado = atom({ plugin: 'status-sessao', key: 'gravado' } as const, null)
 
 const montar = (limites: SessionRateLimit[], ctx: SessionContextUsage) =>
   `${indicadorJanela(limites, 'five_hour', 'sessão')} | ${indicadorJanela(limites, 'seven_day', 'semana')} | ${indicadorContexto(ctx)}`
@@ -58,10 +66,13 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // Ao fim de cada turno, 'e.usage' traz os tokens de entrada, lidos do cache ou não.
+  // Ao fim de cada turno, 'e.usage' traz os tokens de entrada: lidos do cache, gravados nele ou nenhum dos dois.
   on('turn.complete', async ($, e, next) => {
     const u = e.usage
-    if (u) await update($, cache, () => taxaCache(u))
+    if (u) {
+      await update($, cache, () => taxaCache(u))
+      await update($, gravado, () => u.cache_creation_input_tokens)
+    }
     return next(e)
   })
 
@@ -71,6 +82,7 @@ export const register: Register = on => {
       const atual = await read($, custo)
       await update($, custoInicio, () => atual ?? 0)
       await update($, cache, () => null)
+      await update($, gravado, () => null)
     }
     return next(e)
   })
@@ -81,7 +93,7 @@ export const register: Register = on => {
     const t = await read($, texto)
     if (!t) return next(e)
     const tarefa = indicadorTarefa(await read($, custo), await read($, custoInicio))
-    const c = indicadorCache(await read($, cache))
+    const c = indicadorCache(await read($, cache), await read($, gravado))
     return next({ ...e, props: { ...e.props, tail: `${t} | ${tarefa} | ${c}` } })
   })
 }

@@ -3,14 +3,14 @@
 Neste capítulo você vai construir o mod [`status-sessao`](../mods/status-sessao). Ele acrescenta cinco indicadores no fim da linha de dicas que o Claude Code já desenha abaixo do prompt (a do `? for shortcuts` e do modo de permissão). O Claude Code separa o que já estava na linha dos indicadores com `·`, e os indicadores são separados entre si por `|`:
 
 ```
-? for shortcuts · sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache 94%
+? for shortcuts · sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache-hit 99.6% (+150)
 ```
 
 1. **sessão**: quanto da janela de uso de 5 horas da sua assinatura já foi gasto.
 2. **semana**: quanto da janela de uso semanal (7 dias) já foi gasto.
 3. **contexto**: quantos tokens a conversa ocupa na janela de contexto do modelo, do total disponível.
 4. **tarefa**: quanto a tarefa atual custou desde o último `/clear`, em dólares. É uma estimativa (por isso o `~`): em assinatura, é o quanto o mesmo uso custaria na API, não o que você paga. Serve para comparar uma tarefa com outra: tarefas parecidas com custos muito diferentes pedem atenção.
-5. **cache**: quanto da entrada do último turno veio do cache de prompt, que custa uma fração do preço normal. Perto de 100% é o normal no meio de uma tarefa. Um número baixo quer dizer que o contexto foi pago de novo por inteiro: depois de uma pausa de mais de 5 minutos, de uma troca de modelo no meio da tarefa ou logo depois de um `/clear`.
+5. **cache-hit**: quanto da entrada do último turno veio do cache de prompt, que custa uma fração do preço normal. Entre parênteses, quantos tokens o turno gravou no cache (`+150`, `+18k`); sem gravação, os parênteses somem. Perto de 100% é o normal no meio de uma tarefa. Um número baixo quer dizer que o contexto foi pago de novo por inteiro: depois de uma pausa de mais de 5 minutos, de uma troca de modelo no meio da tarefa ou logo depois de um `/clear`.
 
 ## Passo 1: criar as pastas
 
@@ -25,9 +25,9 @@ mkdir -p mods/status-sessao/.claude-plugin mods/status-sessao/hooks mods/status-
 ```json
 {
   "name": "status-sessao",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "license": "MIT",
-  "description": "Mostra na linha de dicas abaixo do prompt o uso da sessão (limite de 5h), o uso semanal, o uso da janela de contexto, o custo da tarefa desde o /clear e o aproveitamento do cache.",
+  "description": "Mostra na linha de dicas abaixo do prompt o uso da sessão (limite de 5h), o uso semanal, o uso da janela de contexto, o custo da tarefa desde o /clear e o cache-hit com os tokens gravados no cache.",
   "types": "./types/index.d.ts"
 }
 ```
@@ -55,7 +55,8 @@ declare module 'claude-code' {
       texto: string // "sessão 23% | semana 9% | contexto 41.2k/200k (21%)", ou '' antes dos números
       custo: number | null // custo total da sessão em US$ (estimativa), ou null antes do primeiro número
       custoInicio: number // o custo total no último /clear: onde a tarefa atual começou
-      cache: number | null // % da entrada do último turno lida do cache, ou null antes do primeiro turno
+      cache: number | null // % da entrada do último turno lida do cache (99.6), ou null antes do primeiro turno
+      gravado: number | null // tokens que o último turno gravou no cache, ou null antes do primeiro turno
     }
   }
 }
@@ -109,11 +110,12 @@ const indicadorContexto = (ctx: SessionContextUsage) =>
 const indicadorTarefa = (custo: number | null, inicio: number) =>
   custo === null ? 'tarefa --' : `tarefa ~$${(custo < inicio ? custo : custo - inicio).toFixed(2)}`
 
-const indicadorCache = (pct: number | null) => (pct === null ? 'cache --' : `cache ${pct}%`)
+const indicadorCache = (pct: number | null, gravado: number | null) =>
+  pct === null ? 'cache-hit --' : `cache-hit ${pct.toFixed(1)}%${gravado ? ` (+${curto(gravado)})` : ''}`
 
 const taxaCache = (u: TurnUsage) => {
   const total = u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
-  return total === 0 ? null : Math.round((u.cache_read_input_tokens / total) * 100)
+  return total === 0 ? null : Math.round((u.cache_read_input_tokens / total) * 1000) / 10
 }
 ```
 
@@ -121,7 +123,8 @@ São funções comuns, sem nada do Claude Code. Separar o texto assim deixa os h
 
 - **`indicadorJanela`** serve para as duas janelas de uso: recebe a lista, o `kind` que procura e o rótulo que aparece na tela. `indicadorJanela(limites, 'five_hour', 'sessão')` dá `sessão 23%`, e `indicadorJanela(limites, 'seven_day', 'semana')` dá `semana 9%`.
 - **`indicadorTarefa`** subtrai do custo total o custo no último `/clear`. Se o total ficou *menor* que esse início, o Claude Code zerou o total no `/clear`, e o total já é o custo da tarefa.
-- **`taxaCache`** é a parte lida do cache dividida pela entrada inteira do turno.
+- **`indicadorCache`** acrescenta `(+Nk)` só quando o turno gravou alguma coisa: `0` é falso em JavaScript, então `gravado ? ... : ''` some com os parênteses tanto para `0` quanto para `null`.
+- **`taxaCache`** é a parte lida do cache dividida pela entrada inteira do turno, com uma casa decimal: multiplicar por 1000, arredondar e dividir por 10 transforma 0.99612 em 99.6. `toFixed(1)` mostra a casa decimal mesmo quando ela é zero (`100.0%`).
 
 ### 4c. Os átomos que guardam os valores
 
@@ -132,6 +135,7 @@ const texto = atom({ plugin: 'status-sessao', key: 'texto' } as const, '')
 const custo = atom({ plugin: 'status-sessao', key: 'custo' } as const, null)
 const custoInicio = atom({ plugin: 'status-sessao', key: 'custoInicio' } as const, 0)
 const cache = atom({ plugin: 'status-sessao', key: 'cache' } as const, null)
+const gravado = atom({ plugin: 'status-sessao', key: 'gravado' } as const, null)
 
 const montar = (limites: SessionRateLimit[], ctx: SessionContextUsage) =>
   `${indicadorJanela(limites, 'five_hour', 'sessão')} | ${indicadorJanela(limites, 'seven_day', 'semana')} | ${indicadorContexto(ctx)}`
@@ -143,7 +147,7 @@ const montar = (limites: SessionRateLimit[], ctx: SessionContextUsage) =>
 
 As duas devolvem uma `Promise`: o hook que as chama precisa ser `async` e usar `await`. Sem o `await`, `read` entrega a `Promise` em vez do valor, e a linha mostra `[object Promise]`.
 
-`custo`, `custoInicio` e `cache` guardam números, não texto: o texto de `tarefa` e `cache` é montado na hora do desenho. Assim, quando um `/clear` muda o início da tarefa, a linha mostra `tarefa ~$0.00` na hora, sem esperar os próximos números.
+`custo`, `custoInicio`, `cache` e `gravado` guardam números, não texto: o texto de `tarefa` e `cache-hit` é montado na hora do desenho. Assim, quando um `/clear` muda o início da tarefa, a linha mostra `tarefa ~$0.00` na hora, sem esperar os próximos números.
 
 ### 4d. Os cinco hooks
 
@@ -164,7 +168,10 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const u = e.usage
-    if (u) await update($, cache, () => taxaCache(u))
+    if (u) {
+      await update($, cache, () => taxaCache(u))
+      await update($, gravado, () => u.cache_creation_input_tokens)
+    }
     return next(e)
   })
 
@@ -173,6 +180,7 @@ export const register: Register = on => {
       const atual = await read($, custo)
       await update($, custoInicio, () => atual ?? 0)
       await update($, cache, () => null)
+      await update($, gravado, () => null)
     }
     return next(e)
   })
@@ -181,7 +189,7 @@ export const register: Register = on => {
     const t = await read($, texto)
     if (!t) return next(e)
     const tarefa = indicadorTarefa(await read($, custo), await read($, custoInicio))
-    const c = indicadorCache(await read($, cache))
+    const c = indicadorCache(await read($, cache), await read($, gravado))
     return next({ ...e, props: { ...e.props, tail: `${t} | ${tarefa} | ${c}` } })
   })
 }
@@ -189,8 +197,8 @@ export const register: Register = on => {
 
 - **`session.start`** roda quando a sessão começa e a cada recarga do mod. O hook *pede* os números com `$.session.usage()` e os guarda.
 - **`session.measure`** é disparado pelo Claude Code quando os números mudam: depois de cada turno, quando uma janela de uso sobe um ponto inteiro ou quando o custo cresce. Os números já chegam em `e`, então o hook não precisa pedir nada.
-- **`turn.complete`** roda no fim de cada turno. `e.usage` pode faltar (um turno interrompido antes da resposta, por exemplo), por isso o `if`.
-- **`session.end`** roda quando a conversa termina. Um `/clear` chega aqui com `e.reason === 'clear'`, e nenhum `session.start` vem depois dele: a conversa acaba, mas o processo continua. O hook guarda o custo daquele momento como início da próxima tarefa e apaga o cache do turno anterior.
+- **`turn.complete`** roda no fim de cada turno e guarda a taxa de acerto do cache e os tokens gravados (`cache_creation_input_tokens`). `e.usage` pode faltar (um turno interrompido antes da resposta, por exemplo), por isso o `if`.
+- **`session.end`** roda quando a conversa termina. Um `/clear` chega aqui com `e.reason === 'clear'`, e nenhum `session.start` vem depois dele: a conversa acaba, mas o processo continua. O hook guarda o custo daquele momento como início da próxima tarefa e apaga os números de cache do turno anterior.
 - **`ui.render` em `PromptHint`** é chamado quando o Claude Code desenha a linha de dicas abaixo do prompt. `e.props.tail` é um texto que o Claude Code desenha, apagado, no fim dessa linha, sem trocar o que ela já mostra. O hook copia `e` com um `tail` novo e o passa para `next`, que desenha a linha. O Claude Code põe um `·` entre a linha e o `tail`, então o texto não precisa começar com separador. Antes dos primeiros números, `t` é `''` e o hook passa `e` sem mudança.
 
 > Na versão 0.1.0 o mod usava `$.ui.status(texto)`. Essa chamada é mais simples, mas desenha uma linha própria, acima da linha de dicas. Com `tail`, tudo fica numa linha só.
@@ -207,13 +215,13 @@ O `validate` deve listar:
 ```
 ./register.ts hooks: session.start, session.measure, turn.complete, session.end, ui.render{component=PromptHint}
 ./register.ts calls: $.session.usage, $.state.get, $.state.set
-./register.ts state writes: status-sessao.cache, status-sessao.custo, status-sessao.custoInicio, status-sessao.texto
-./register.ts state reads: status-sessao.cache, status-sessao.custo, status-sessao.custoInicio, status-sessao.texto
+./register.ts state writes: status-sessao.cache, status-sessao.custo, status-sessao.custoInicio, status-sessao.gravado, status-sessao.texto
+./register.ts state reads: status-sessao.cache, status-sessao.custo, status-sessao.custoInicio, status-sessao.gravado, status-sessao.texto
 ```
 
 `read` e `update` aparecem como `$.state.get` e `$.state.set`, que são as chamadas que eles fazem por baixo.
 
-Na sessão aberta, mande qualquer mensagem. Quando a resposta terminar, os números são atualizados. Depois digite `/clear`: `tarefa` volta para `~$0.00` e `cache` para `--`.
+Na sessão aberta, mande qualquer mensagem. Quando a resposta terminar, os números são atualizados. Depois digite `/clear`: `tarefa` volta para `~$0.00` e `cache-hit` para `--`.
 
 ## Para experimentar
 

@@ -34,13 +34,13 @@ claude --plugin-dir mods/<nome>        # abre uma sessão com o mod (recarrega a
 - Um mod novo pode nascer na pasta de dev-mods da sessão, onde a skill `plugin-authoring` o carrega. Depois de validado, mova-o para `mods/<nome>/`, apague a cópia em dev-mods, adicione a entrada em `.claude-plugin/marketplace.json` e instale uma vez com `/plugin install <nome>@mods-tutorial`. A partir daí vale o fluxo do item anterior.
 - Subir `version` no `plugin.json` não é necessário para testar localmente. Faça isso ao publicar uma versão nova no GitHub.
 - APIs usadas até agora:
-  - `status-sessao`: `$.session.usage()`, o evento `session.measure`, `turn.complete` (`e.usage`: tokens de cache), `session.end` com `reason: 'clear'` (o `/clear`), `atom`/`read`/`update` com o contrato em `types/index.d.ts` e `ui.render` em `PromptHint` com `tail` (texto no fim da linha de dicas; até a 0.1.0 usava `$.ui.status()`, que desenha uma linha própria acima dela).
+  - `status-sessao`: `$.session.usage()`, o evento `session.measure`, `turn.complete` (`e.usage`: tokens lidos e gravados no cache), `session.end` com `reason: 'clear'` (o `/clear`), `atom`/`read`/`update` com o contrato em `types/index.d.ts` e `ui.render` em `PromptHint` com `tail` (texto no fim da linha de dicas; até a 0.1.0 usava `$.ui.status()`, que desenha uma linha própria acima dela).
   - `arvore-arquivos`: `atom`/`read`/`update` com o contrato em `types/index.d.ts`, `ui.render` em `SessionMode` (botão: o único lugar abaixo do prompt que aceita `Button`; `StatusLine` e `BesidePrompt` recusam) e `Pane` (painel), `$.ui.open`/`$.ui.close`, `$.fs.list`, `$.process.run` (git status para .gitignore e cores), `$.prompt.fill` (citar arquivo com @), `Shaped<T>` + `{ shape }` no átomo que mudou de forma, `$.command.register` + `command.run`, `ui.close` (com `.catch`) e `turn.complete`.
 - Ao mudar o código de um mod, rode o `claude plugin validate` e confira se as saídas citadas no capítulo continuam iguais.
 
 ## Roteiro
 
 1. Anatomia de um mod: pronto.
-2. `status-sessao`: cinco indicadores no fim da linha de dicas abaixo do prompt (uso da janela de 5h, uso semanal, uso da janela de contexto, custo da tarefa desde o `/clear` e % de cache do último turno). 0.4.0. Pronto.
+2. `status-sessao`: cinco indicadores no fim da linha de dicas abaixo do prompt (uso da janela de 5h, uso semanal, uso da janela de contexto, custo da tarefa desde o `/clear` e cache-hit do último turno com os tokens gravados). 0.5.0. Pronto.
 3. `arvore-arquivos`: botão azul abaixo do prompt, à direita, + `/arvore` que abrem um painel com a árvore de arquivos (0.3.0: pastas que abrem e fecham, .gitignore, cores do git, clique cita o arquivo no prompt). Pronto.
 4. Distribuição via GitHub: `.claude-plugin/marketplace.json` + `/plugin install <mod> --marketplace Niltonjuniorphd/mods-tutorial`. Pronto e publicado em https://github.com/Niltonjuniorphd/mods-tutorial (público).

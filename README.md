@@ -52,7 +52,7 @@ Responda `y` para adicionar o marketplace e aperte Enter para o escopo **user**.
 O `status-sessao` acrescenta cinco indicadores no fim da linha de dicas abaixo do prompt:
 
 ```
-sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache 94%
+sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache-hit 99.6% (+150)
 ```
 
 Eles servem para administrar o consumo de tokens num fluxo de trabalho em que cada tarefa começa e termina com um `/clear`.
@@ -65,7 +65,8 @@ Eles servem para administrar o consumo de tokens num fluxo de trabalho em que ca
 | `semana 9%` | quanto da janela de uso semanal (7 dias) já foi gasto | `rateLimits`, item `seven_day` | quando a janela sobe um ponto inteiro |
 | `contexto 41.2k/200k (21%)` | tokens que a conversa ocupa agora, do tamanho da janela de contexto do modelo | `context.tokens`, `context.window`, `context.percent` | depois de cada resposta |
 | `tarefa ~$0.38` | custo estimado da tarefa atual, desde o último `/clear` | `cost.usd` (o total do `/cost`) menos o total no último `/clear` | quando o custo cresce; volta a `~$0.00` no `/clear` |
-| `cache 94%` | parte da entrada do último turno que veio do cache de prompt | `turn.complete`: `cache_read_input_tokens` ÷ (`input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`) | no fim de cada turno; volta a `--` no `/clear` |
+| `cache-hit 99.6%` | parte da entrada do último turno que veio do cache de prompt | `turn.complete`: `cache_read_input_tokens` ÷ (`input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`) | no fim de cada turno; volta a `--` no `/clear` |
+| `(+150)` | tokens que o último turno gravou no cache (some quando não gravou nada) | `turn.complete`: `cache_creation_input_tokens` | no fim de cada turno; some no `/clear` |
 
 `--` quer dizer que o número ainda não existe: antes da primeira resposta, logo depois de um `/clear` ou, para `sessão` e `semana`, fora de uma assinatura.
 
@@ -73,16 +74,27 @@ Eles servem para administrar o consumo de tokens num fluxo de trabalho em que ca
 
 - **sessão, semana e contexto** são os mesmos números que a status line do Claude Code usa. O mod os pede com `$.session.usage()` ao iniciar e os recebe prontos no evento `session.measure`, que o Claude Code dispara quando eles mudam.
 - **tarefa** usa o custo total da sessão, o mesmo do `/cost`. Um `/clear` dispara o evento `session.end` com `reason: 'clear'`. Nesse momento o mod guarda o total como início da tarefa, e o indicador mostra o total atual menos esse início. Se o Claude Code zerar o total no `/clear`, o total fica menor que o início guardado, e o mod mostra o total como está.
-- **cache** usa os tokens de entrada que o evento `turn.complete` traz no fim de cada turno. A API separa a entrada em três partes: paga pelo preço normal (`input_tokens`), lida do cache com desconto (`cache_read_input_tokens`) e gravada no cache agora para os próximos turnos (`cache_creation_input_tokens`). O indicador é a parte lida dividida pelas três somadas, arredondada para um inteiro.
+- **cache-hit** usa os tokens de entrada que o evento `turn.complete` traz no fim de cada turno. A API separa a entrada em três partes: paga pelo preço normal (`input_tokens`), lida do cache com desconto (`cache_read_input_tokens`) e gravada no cache agora para os próximos turnos (`cache_creation_input_tokens`). O indicador é a parte lida dividida pelas três somadas, com uma casa decimal. O número entre parênteses é a parte gravada, sozinha.
 
 O código e a explicação passo a passo estão no [capítulo 2](docs/02-indicadores-de-status.md).
 
 ### Como ler os indicadores
 
 - **tarefa** serve para comparar tarefas. O valor é uma estimativa em dólares pelos preços da API, por isso o `~`. Numa assinatura, não é o que você paga: o que você gasta de verdade aparece em `sessão` e `semana`. Duas tarefas de tamanho parecido com custos muito diferentes pedem atenção: a mais cara provavelmente leu arquivos inteiros, recebeu saídas longas de comandos ou andou em círculos.
-- **cache** perto de 100% é o normal no meio de uma tarefa: o contexto é reaproveitado com desconto a cada turno. O primeiro turno depois de um `/clear` é naturalmente mais baixo, porque a conversa nova ainda não está no cache. Um valor baixo no meio da tarefa quer dizer que o contexto foi pago de novo por inteiro, em geral depois de uma pausa de mais de 5 minutos (o cache expira) ou de uma troca de modelo.
+- **cache-hit** mostra quanto do contexto foi reaproveitado. Quanto mais alto, melhor. Ele nunca chega a 100% de verdade, porque cada turno traz um pouco de entrada nova (a sua mensagem, o resultado das ferramentas): `99.6% (+150)` num contexto de 40k quer dizer que só uns 150 tokens eram novos e foram gravados. Cache-hit alto não quer dizer turno de graça: a leitura do cache custa cerca de 10% do preço normal, mas é cobrada sobre o contexto inteiro, então um contexto grande com cache-hit alto ainda custa mais por turno que um pequeno. A saída do modelo não entra nessa conta, e sim em `tarefa`.
+
+  Um cache-hit baixo é ruim ou não dependendo do momento. Olhe a tendência dentro da tarefa:
+
+  | Quando | Exemplo | Significa | É ruim? |
+  |--------|---------|-----------|---------|
+  | primeiro turno depois de um `/clear` | `cache-hit 40.0% (+25k)` | a conversa nova foi gravada no cache para os próximos turnos lerem | não: é um investimento |
+  | turno que leu um arquivo grande ou recebeu uma saída longa | `cache-hit 85.0% (+12k)` | o conteúdo novo entrou e foi gravado; volta a subir no turno seguinte | não, mas mostra o que inflou o contexto |
+  | meio da tarefa, depois de estabilizar | `cache-hit 99.6% (+150)` | quase tudo reaproveitado | não: é o estado normal |
+  | queda brusca no meio da tarefa | `cache-hit 5.0% (+60k)` | o contexto inteiro foi gravado de novo, pagando mais que o preço normal | sim: é desperdício |
+
+  A queda brusca costuma vir de uma pausa de mais de 5 minutos (o cache expira), de uma troca de modelo no meio da tarefa (`/model`: cada modelo tem o seu cache) ou de uma mudança no começo do contexto, como editar o CLAUDE.md ou ligar ou desligar um servidor MCP no meio da tarefa. O sinal é o `+Nk` grande perto do tamanho do contexto: o cache foi refeito, não ampliado.
 - **contexto** alto indica que a tarefa cresceu demais. Cada turno reenvia todo o contexto, então uma conversa longa fica mais cara a cada resposta. Passou da metade da janela? Termine a tarefa e faça um `/clear`: geralmente sai mais barato que continuar.
-- **sessão** e **semana** mostram o quanto ainda resta da assinatura. Se `sessão` sobe rápido demais para o tamanho das tarefas, compare com `tarefa` e `cache` para achar onde está o gasto.
+- **sessão** e **semana** mostram o quanto ainda resta da assinatura. Se `sessão` sobe rápido demais para o tamanho das tarefas, compare com `tarefa` e `cache-hit` para achar onde está o gasto.
 
 > Os valores em dólares são estimativas calculadas pelo próprio Claude Code e podem ficar acima ou abaixo da cobrança real. Não os use para cobrar ninguém nem para decisões financeiras.
 
