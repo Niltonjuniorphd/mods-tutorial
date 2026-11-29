@@ -3,7 +3,7 @@
 Até aqui, os mods rodavam com `claude --plugin-dir`, só na sua máquina. Neste capítulo, este repositório vira um **marketplace**: um lugar de onde outras pessoas instalam os mods com uma linha:
 
 ```
-/plugin install status-sessao --marketplace <dono>/<repo>
+/plugin install status-sessao --marketplace Niltonjuniorphd/mods-tutorial
 ```
 
 ## O que é um marketplace
@@ -122,14 +122,14 @@ git add .
 git commit -m "Tutorial de mods: status-sessao e arvore-arquivos"
 git branch -m main
 
-gh repo create <dono>/mods-tutorial --public --source . --push
+gh repo create Niltonjuniorphd/mods-tutorial --public --source . --push
 # ou --private no lugar de --public
 ```
 
 Sem o `gh`: crie um repositório **vazio** em github.com (sem README nem licença) e rode:
 
 ```bash
-git push -u https://github.com/<dono>/mods-tutorial.git main
+git push -u https://github.com/Niltonjuniorphd/mods-tutorial.git main
 ```
 
 ## Passo 6: a linha de instalação
@@ -139,21 +139,21 @@ Coloque no README do repositório e mande para quem for usar.
 No prompt de uma sessão do Claude Code no terminal:
 
 ```
-/plugin install status-sessao --marketplace <dono>/mods-tutorial
-/plugin install arvore-arquivos --marketplace <dono>/mods-tutorial
+/plugin install status-sessao --marketplace Niltonjuniorphd/mods-tutorial
+/plugin install arvore-arquivos --marketplace Niltonjuniorphd/mods-tutorial
 ```
 
 Ou num shell:
 
 ```bash
-claude plugin install status-sessao --marketplace <dono>/mods-tutorial
+claude plugin install status-sessao --marketplace Niltonjuniorphd/mods-tutorial
 ```
 
-No app desktop, onde `/plugin` não funciona: clique no **+** ao lado da caixa de mensagem, depois em **Plugins**, **Add marketplace** com `<dono>/mods-tutorial`, e então **Add plugin**.
+No app desktop, onde `/plugin` não funciona: clique no **+** ao lado da caixa de mensagem, depois em **Plugins**, **Add marketplace** com `Niltonjuniorphd/mods-tutorial`, e então **Add plugin**.
 
 O que a outra pessoa vê, em ordem:
 
-1. `Add marketplace?` com a origem `github:<dono>/mods-tutorial`. Ela responde `y`.
+1. `Add marketplace?` com a origem `github:Niltonjuniorphd/mods-tutorial`. Ela responde `y`.
 2. Os detalhes do mod e a escolha do escopo. **user** (todas as sessões dela) vem primeiro, basta apertar Enter.
 3. `Installed status-sessao. Plugin is now active.` O mod já funciona nessa sessão, sem reiniciar.
 

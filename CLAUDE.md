@@ -39,4 +39,4 @@ claude --plugin-dir mods/<nome>        # abre uma sessão com o mod (recarrega a
 1. Anatomia de um mod: pronto.
 2. `status-sessao`: dois indicadores abaixo do prompt (uso da janela de 5h e uso da janela de contexto). Pronto.
 3. `arvore-arquivos`: botão acima do prompt + `/arvore` que abrem um painel com a árvore de arquivos. Pronto.
-4. Distribuição via GitHub: `.claude-plugin/marketplace.json` + `/plugin install <mod> --marketplace <owner>/<repo>`. Pronto. O repositório ainda não foi criado no GitHub. O `<dono>` nos docs é um placeholder.
+4. Distribuição via GitHub: `.claude-plugin/marketplace.json` + `/plugin install <mod> --marketplace Niltonjuniorphd/mods-tutorial`. Pronto e publicado em https://github.com/Niltonjuniorphd/mods-tutorial (público).

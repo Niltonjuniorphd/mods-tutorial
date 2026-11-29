@@ -38,11 +38,11 @@ Para carregar mais de um mod, repita o `--plugin-dir`. O mod fica carregado só 
 
 ## Instalar os mods
 
-Depois que o repositório estiver no GitHub, digite no prompt de uma sessão do Claude Code no terminal (troque `<dono>` pela sua conta):
+Digite no prompt de uma sessão do Claude Code no terminal:
 
 ```
-/plugin install status-sessao --marketplace <dono>/mods-tutorial
-/plugin install arvore-arquivos --marketplace <dono>/mods-tutorial
+/plugin install status-sessao --marketplace Niltonjuniorphd/mods-tutorial
+/plugin install arvore-arquivos --marketplace Niltonjuniorphd/mods-tutorial
 ```
 
-Responda `y` para adicionar o marketplace e aperte Enter para o escopo **user**. Num shell, use `claude plugin install <mod> --marketplace <dono>/mods-tutorial`.
+Responda `y` para adicionar o marketplace e aperte Enter para o escopo **user**. Num shell, use `claude plugin install <mod> --marketplace Niltonjuniorphd/mods-tutorial`.
