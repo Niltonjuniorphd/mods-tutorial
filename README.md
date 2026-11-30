@@ -98,6 +98,8 @@ O código e a explicação passo a passo estão no [capítulo 2](docs/02-indicad
 - **contexto** alto indica que a tarefa cresceu demais. Cada turno reenvia todo o contexto, então uma conversa longa fica mais cara a cada resposta. Passou da metade da janela? Termine a tarefa e faça um `/clear`: geralmente sai mais barato que continuar.
 - **sessão** e **semana** mostram o quanto ainda resta da assinatura. Se `sessão` sobe rápido demais para o tamanho das tarefas, compare com `tarefa` e `cache-hit` para achar onde está o gasto.
 
+Além dos indicadores, o `status-sessao` avisa quando o contexto passa de 60% e de 80% e quando o cache expira, e mostra `| compact N | agentes N` quando a tarefa teve compactações ou subagentes. O comando `/relatorio` abre um painel com o que ocupa o contexto agora, os números da tarefa atual e o histórico das anteriores, com o custo por dia e por pasta. O relatório fica num painel, fora da conversa: abri-lo não gasta tokens.
+
 > Os valores em dólares são estimativas calculadas pelo próprio Claude Code e podem ficar acima ou abaixo da cobrança real. Não os use para cobrar ninguém nem para decisões financeiras.
 
 ## Licença
