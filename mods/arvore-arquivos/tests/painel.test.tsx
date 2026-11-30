@@ -1,4 +1,4 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 import type { FsEntry } from 'claude-code'
 
@@ -31,6 +31,7 @@ function projeto(on: Parameters<TestBody>[1]) {
   // rev-parse --show-prefix: a sessão está na raiz do repositório, então o prefixo é vazio.
   on('process.run', (_, e) => saidaDoGit(e.argv.includes('rev-parse') ? '\n' : GIT_STATUS))
   on('ui.open', () => ({ value: { isPlaced: true } }))
+  mock.clock(on) // a releitura periódica: o relógio só anda quando o teste manda
 }
 
 test('esconde o que o .gitignore ignora e marca a pasta com mudanças', async ($, on) => {
@@ -64,25 +65,6 @@ test('clicar numa pasta abre e fecha', async ($, on) => {
 
   await ui.press({ key: 'pasta:src' })
   expect(await ui.find({ key: 'arquivo:src/app.ts' })).toBeUndefined()
-
-  await ui.unmount()
-  await botao.unmount()
-})
-
-test('clicar num arquivo escreve @caminho no prompt', async ($, on) => {
-  projeto(on)
-  const escrito: string[] = []
-  on('prompt.fill', (_, e) => {
-    escrito.push(e.text)
-    return { isFilled: true, text: e.text, cursor: e.text.length }
-  })
-  const botao = await $.ui.mount(BOTAO)
-  await botao.press({ key: 'alternar' })
-  const ui = await $.ui.mount(PAINEL)
-
-  await ui.press({ key: 'pasta:src' })
-  await ui.press({ key: 'arquivo:src/app.ts' })
-  expect(escrito).toEqual(['@src/app.ts '])
 
   await ui.unmount()
   await botao.unmount()

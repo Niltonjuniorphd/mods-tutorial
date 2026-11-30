@@ -1,13 +1,19 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, FsEntry, Register } from 'claude-code'
+import type { EngineInterface, FsEntry, Register, Timer } from 'claude-code'
 
-import type { Git, Linha } from '../types'
+import type { Alterado, Branch, Git, Linha, Visto } from '../types'
 
 const PAINEL = 'arvore'
 const TITULO = 'Arquivos'
+// O segundo painel: o conteúdo ou o diff do arquivo escolhido. Com dois painéis, cada um vira uma aba.
+const VISTA = 'arquivo'
 // Sempre escondidas, mesmo fora de um repositório git.
 const IGNORAR = new Set(['.git', 'node_modules'])
 const COR: Record<Git, string> = { modificado: 'yellow', novo: 'green', 'mudou-dentro': 'yellow' }
+// Com o painel aberto, a árvore e o git são relidos a cada INTERVALO ms (um git pull, um editor externo).
+const INTERVALO = 5000
+// A pré-visualização lê no máximo LIMITE bytes: um painel desenha até 100 mil caracteres.
+const LIMITE = 100_000
 // Fora da tela cheia (CLAUDE_CODE_NO_FLICKER=0, tmux), o terminal não entrega cliques ao Claude Code:
 // os botões só respondem pelo teclado, e o painel abre acima do prompt em vez de ao lado.
 const DICA_TELA_CHEIA = 'Para o painel ao lado e cliques do mouse, inicie o Claude Code com CLAUDE_CODE_NO_FLICKER=1.'
@@ -18,8 +24,15 @@ const raiz = atom({ plugin: 'arvore-arquivos', key: 'raiz' } as const, '')
 const abertas = atom({ plugin: 'arvore-arquivos', key: 'abertas' } as const, [])
 // shape: uma lista guardada pela 0.2.0 (sem `caminho`) é lida como [] e não quebra o desenho.
 const linhas = atom({ plugin: 'arvore-arquivos', key: 'linhas' } as const, [], { shape: 'linhas-2' })
+const alterados = atom({ plugin: 'arvore-arquivos', key: 'alterados' } as const, [])
+const branch = atom({ plugin: 'arvore-arquivos', key: 'branch' } as const, null)
+const soAlterados = atom({ plugin: 'arvore-arquivos', key: 'soAlterados' } as const, false)
+const visto = atom({ plugin: 'arvore-arquivos', key: 'visto' } as const, null)
 
-type InfoGit = { ignorados: Set<string>; estados: Map<string, Git> }
+// Compara dois valores do $.state: só se grava o que mudou, e a releitura periódica não redesenha o painel à toa.
+const igual = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+type InfoGit = { ignorados: Set<string>; estados: Map<string, Git>; alterados: Alterado[]; branch?: Branch }
 
 // Roda o git só para ler, sem efeitos fora do esperado:
 // - core.fsmonitor=false: um .git/config pode mandar o git rodar um programa a cada status;
@@ -40,7 +53,15 @@ async function rodarGit($: EngineInterface, pasta: string, args: string[]) {
   }
 }
 
-// Pergunta ao git, numa chamada só, o que está ignorado, modificado ou novo.
+// Lê a primeira linha do status com --branch, sem o "## ":
+// "main...origin/main [ahead 1, behind 2]", "main", "No commits yet on main", "HEAD (no branch)".
+function lerBranch(cabecalho: string): Branch {
+  const nome = /^(?:No commits yet on |Initial commit on )?(.+?)(?:\.\.\.\S+)?(?: \[.*\])?$/.exec(cabecalho)?.[1] ?? cabecalho
+  const numero = (re: RegExp) => Number(re.exec(cabecalho)?.[1] ?? 0)
+  return { nome, aFrente: numero(/ahead (\d+)/), atras: numero(/behind (\d+)/) }
+}
+
+// Pergunta ao git, numa chamada só, a branch e o que está ignorado, modificado ou novo.
 // O próprio git lê todos os .gitignore. Fora de um repositório, ou se o git falhar, devolve undefined.
 async function lerGit($: EngineInterface, pasta: string): Promise<InfoGit | undefined> {
   // Onde a pasta da sessão fica dentro do repositório: '' na raiz, 'mods/' numa subpasta.
@@ -49,35 +70,42 @@ async function lerGit($: EngineInterface, pasta: string): Promise<InfoGit | unde
   const prefixoGit = topo.trim()
 
   // O "-- ." limita a resposta à pasta da sessão; os caminhos continuam relativos à raiz do repositório.
-  const status = await rodarGit($, pasta, ['status', '--porcelain', '-z', '--ignored', '--', '.'])
+  const status = await rodarGit($, pasta, ['status', '--porcelain', '-z', '--branch', '--ignored', '--', '.'])
   if (status === undefined) return undefined
 
-  const ignorados = new Set<string>()
-  const estados = new Map<string, Git>()
-  // Com -z, cada item é "XY caminho" seguido de \0.
+  const info: InfoGit = { ignorados: new Set(), estados: new Map(), alterados: [] }
+  // Com -z, cada item é "XY caminho" seguido de \0. Com --branch, o primeiro é "## branch".
   const itens = status.split('\0')
   for (let i = 0; i < itens.length; i++) {
     const item = itens[i]
     if (!item) continue
+    if (item.startsWith('## ')) {
+      info.branch = lerBranch(item.slice(3))
+      continue
+    }
     const xy = item.slice(0, 2)
     if (/[RC]/.test(xy)) i++ // renomeado/copiado: o item seguinte é o nome antigo
     const doRepositorio = item.slice(3).replace(/\/$/, '')
     if (!doRepositorio.startsWith(prefixoGit)) continue
     // Monta o caminho a partir da pasta da sessão, a mesma que o $.fs.list percorre.
-    const absoluto = `${pasta}/${doRepositorio.slice(prefixoGit.length)}`
+    const relativo = doRepositorio.slice(prefixoGit.length)
+    const absoluto = `${pasta}/${relativo}`
 
     if (xy === '!!') {
-      ignorados.add(absoluto)
+      info.ignorados.add(absoluto)
       continue
     }
-    estados.set(absoluto, xy === '??' || xy[0] === 'A' ? 'novo' : 'modificado')
+    const git = xy === '??' || xy[0] === 'A' ? 'novo' : 'modificado'
+    info.estados.set(absoluto, git)
+    info.alterados.push({ caminho: item.endsWith('/') ? `${relativo}/` : relativo, git })
 
     // Marca as pastas acima, para a mudança aparecer mesmo com elas recolhidas.
     for (let pai = absoluto.slice(0, absoluto.lastIndexOf('/')); pai.length > pasta.length; pai = pai.slice(0, pai.lastIndexOf('/'))) {
-      if (!estados.has(pai)) estados.set(pai, 'mudou-dentro')
+      if (!info.estados.has(pai)) info.estados.set(pai, 'mudou-dentro')
     }
   }
-  return { ignorados, estados }
+  info.alterados.sort((a, b) => a.caminho.localeCompare(b.caminho))
+  return info
 }
 
 type Contexto = { raiz: string; abertas: Set<string>; git?: InfoGit }
@@ -121,11 +149,16 @@ let leitura = 0
 async function atualizar($: EngineInterface) {
   const esta = ++leitura
   const pasta = await $.session.cwd()
-  const ctx: Contexto = { raiz: pasta, abertas: new Set(await read($, abertas)), git: await lerGit($, pasta) }
+  const git = await lerGit($, pasta)
+  const ctx: Contexto = { raiz: pasta, abertas: new Set(await read($, abertas)), git }
   const novas = await montarArvore($, ctx)
   if (esta !== leitura) return // uma leitura mais nova começou depois desta: ela grava
-  await update($, raiz, () => pasta)
-  await update($, linhas, () => novas)
+  const mudancas = git?.alterados ?? []
+  const novaBranch = git?.branch ?? null
+  if ((await read($, raiz)) !== pasta) await update($, raiz, () => pasta)
+  if (!igual(await read($, linhas), novas)) await update($, linhas, () => novas)
+  if (!igual(await read($, alterados), mudancas)) await update($, alterados, () => mudancas)
+  if (!igual(await read($, branch), novaBranch)) await update($, branch, () => novaBranch)
 }
 
 // Abre a pasta se estava fechada, fecha se estava aberta.
@@ -140,15 +173,108 @@ async function mencionar($: EngineInterface, caminho: string) {
   await $.prompt.fill({ text: `${mencao} `, mode: 'insert' })
 }
 
+// Lê o diff do arquivo contra o último commit (o que está e o que não está no stage).
+// Devolve só a partir do primeiro "@@": o cabeçalho "diff --git ... index ..." não é um trecho de diff.
+// undefined quando não há trecho: arquivo binário, repositório sem commits ou git que falhou.
+async function lerDiff($: EngineInterface, pasta: string, caminho: string) {
+  // --no-ext-diff e --no-textconv: o .git/config não escolhe um programa para rodar aqui.
+  const saida = await rodarGit($, pasta, ['diff', 'HEAD', '--no-color', '--no-ext-diff', '--no-textconv', '--', caminho])
+  const inicio = saida?.indexOf('@@') ?? -1
+  return saida !== undefined && inicio >= 0 ? saida.slice(inicio, inicio + LIMITE) : undefined
+}
+
+// Lê o começo do arquivo (até LIMITE bytes) e diz se foi cortado ou se é binário.
+async function lerConteudo($: EngineInterface, absoluto: string): Promise<Pick<Visto, 'texto' | 'aviso'>> {
+  try {
+    const { size } = await $.fs.stat(absoluto)
+    const texto = await $.fs.read(absoluto, { length: LIMITE })
+    if (texto.includes('\0')) return { texto: '', aviso: 'Arquivo binário: não há texto para mostrar.' }
+    if (size > LIMITE) return { texto, aviso: `Mostrando os primeiros ${LIMITE / 1000} kB de ${Math.round(size / 1000)} kB.` }
+    return { texto }
+  } catch {
+    return { texto: '', aviso: 'Não foi possível ler o arquivo.' }
+  }
+}
+
+// Monta a pré-visualização de um arquivo: o diff se ele está modificado, senão o conteúdo.
+async function carregarVisto($: EngineInterface, caminho: string, modo?: Visto['modo']): Promise<Visto> {
+  const pasta = (await read($, raiz)) || (await $.session.cwd())
+  const temDiff = (await read($, alterados)).some(a => a.caminho === caminho && a.git === 'modificado')
+  if ((modo ?? (temDiff ? 'diff' : 'conteudo')) === 'diff') {
+    const diff = await lerDiff($, pasta, caminho)
+    if (diff !== undefined) return { caminho, modo: 'diff', texto: diff, temDiff }
+  }
+  return { caminho, modo: 'conteudo', temDiff, ...(await lerConteudo($, `${pasta}/${caminho}`)) }
+}
+
+// Abre (ou troca) a pré-visualização. O foco vai para ela: as setas rolam o texto e as teclas c e d respondem.
+async function verArquivo($: EngineInterface, caminho: string, modo?: Visto['modo']) {
+  await update($, visto, () => null) // some o arquivo anterior enquanto o novo é lido
+  await $.ui.open({ id: VISTA, title: caminho.split('/').pop() || caminho, focus: true })
+  ligarRelogio($)
+  const novo = await carregarVisto($, caminho, modo)
+  await update($, visto, () => novo)
+}
+
+// Relê o arquivo aberto, no mesmo modo: o Claude ou um editor podem tê-lo mudado.
+async function releVisto($: EngineInterface) {
+  const atual = await read($, visto)
+  if (!atual) return
+  const novo = await carregarVisto($, atual.caminho, atual.modo)
+  // Só grava se o arquivo ainda é o mesmo: a pessoa pode ter aberto outro durante a leitura.
+  if ((await read($, visto))?.caminho === atual.caminho && !igual(atual, novo)) await update($, visto, () => novo)
+}
+
+// A releitura periódica: um só relógio, que só roda com um dos painéis aberto.
+let relogio: Timer | undefined
+let relendo = false
+
+function ligarRelogio($: EngineInterface) {
+  if (relogio) return
+  relogio = $.clock.every(INTERVALO, () => {
+    if (relendo) return // a releitura anterior ainda não terminou (git lento): pula esta
+    relendo = true
+    reler($).finally(() => (relendo = false))
+  })
+}
+
+function desligarRelogio() {
+  relogio?.cancel()
+  relogio = undefined
+}
+
+async function reler($: EngineInterface) {
+  try {
+    const arvoreAberta = await read($, estaAberto)
+    const arquivoAberto = (await read($, visto)) !== null
+    if (!arvoreAberta && !arquivoAberto) return desligarRelogio()
+    await atualizar($)
+    if (arquivoAberto) await releVisto($)
+  } catch {
+    // uma falha numa releitura não derruba o relógio: a próxima tenta de novo
+  }
+}
+
 async function abrir($: EngineInterface) {
   await atualizar($)
   await $.ui.open({ id: PAINEL, title: TITULO })
   await update($, estaAberto, () => true)
+  ligarRelogio($)
 }
 
 async function fechar($: EngineInterface) {
   await $.ui.close({ id: PAINEL })
   await update($, estaAberto, () => false)
+}
+
+// O topo do painel: "main ↑1 ↓2 · 3 modificados · 1 novo".
+function resumo(b: Branch | null, lista: Alterado[]) {
+  const partes: string[] = []
+  if (b) partes.push(`${b.nome}${b.aFrente ? ` ↑${b.aFrente}` : ''}${b.atras ? ` ↓${b.atras}` : ''}`)
+  const mod = lista.filter(a => a.git === 'modificado').length
+  const novos = lista.length - mod
+  if (b) partes.push(lista.length === 0 ? 'sem mudanças' : `${mod} modificado${mod === 1 ? '' : 's'} · ${novos} novo${novos === 1 ? '' : 's'}`)
+  return partes.join(' · ')
 }
 
 // O $.state é da conversa: o /clear começa outra, o painel fecha e estaAberto volta a false.
@@ -158,10 +284,13 @@ let reabrirDepoisDoClear = false
 export const register: Register = on => {
   // 1. Registra o comando /arvore.
   //    Numa recarga do mod o painel pode ter sumido sem ui.close: o botão confere se ele ainda existe.
+  //    A recarga também zera as variáveis do módulo, o relógio entre elas: se um painel está aberto, liga de novo.
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'arvore', description: 'Abre ou fecha o painel com a árvore de arquivos' })
     const paineis = await $.ui.panes()
     if (!paineis.some(p => p.id === PAINEL)) await update($, estaAberto, () => false)
+    if (!paineis.some(p => p.id === VISTA)) await update($, visto, () => null)
+    if (paineis.some(p => p.id === PAINEL || p.id === VISTA)) ligarRelogio($)
     return next(e)
   })
 
@@ -175,7 +304,7 @@ export const register: Register = on => {
     // O ?. só protege contra um motor antigo que não mande presentation: aí trata como tela cheia.
     if (e.presentation?.isFullscreen !== false) return { text: 'Painel de arquivos aberto.' }
     // Sem cliques: explica como usar o painel pelo teclado e como ter a tela cheia.
-    return { text: `Painel de arquivos aberto acima do prompt. Use ctrl+x tab para entrar nele, Tab para andar e Enter para abrir uma pasta ou citar um arquivo. ${DICA_TELA_CHEIA}` }
+    return { text: `Painel de arquivos aberto acima do prompt. Use ctrl+x tab para entrar nele, Tab para andar e Enter para abrir uma pasta ou ver um arquivo. ${DICA_TELA_CHEIA}` }
   })
 
   // 2. O botão: uma etiqueta azul à direita, na linha abaixo do prompt.
@@ -208,16 +337,19 @@ export const register: Register = on => {
     )
   })
 
-  // 3. O painel: cada pasta é um botão que abre ou fecha; cada arquivo, um botão que o cita no prompt.
+  // 3. O painel: cada pasta é um botão que abre ou fecha; cada arquivo, um botão que abre a pré-visualização.
+  //    Com o filtro ligado, no lugar da árvore vai a lista dos arquivos modificados e novos.
   on('ui.render', { component: 'Pane', requestId: PAINEL }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const pasta = await read($, raiz)
     const lista = await read($, linhas)
+    const mudancas = await read($, alterados)
+    const filtro = await read($, soAlterados)
+    const topo = resumo(await read($, branch), mudancas)
     const nomeDaRaiz = pasta.split('/').pop() || pasta
 
-    return (
+    const arvore = (
       <Box flexDirection="column">
-        <Text bold>{nomeDaRaiz}/</Text>
         {lista.length === 0 && <Text dimColor>(pasta vazia)</Text>}
         {lista.map(l => (
           <Box>
@@ -230,14 +362,38 @@ export const register: Register = on => {
                 {l.git === 'mudou-dentro' && <Text color="yellow"> •</Text>}
               </Button>
             ) : (
-              <Button key={`arquivo:${l.caminho}`} plain onPress={() => mencionar($, l.caminho)}>
+              <Button key={`arquivo:${l.caminho}`} plain onPress={() => verArquivo($, l.caminho)}>
                 <Text color={l.git ? COR[l.git] : undefined}>{l.nome}</Text>
               </Button>
             )}
           </Box>
         ))}
+      </Box>
+    )
+
+    // Uma pasta nova ("src/") aparece, mas não abre: o git a lista inteira, sem os arquivos de dentro.
+    const soMudancas = (
+      <Box flexDirection="column">
+        {mudancas.length === 0 && <Text dimColor>(nenhum arquivo modificado ou novo)</Text>}
+        {mudancas.map(a =>
+          a.caminho.endsWith('/') ? (
+            <Text color={COR[a.git]}>{a.caminho}</Text>
+          ) : (
+            <Button key={`arquivo:${a.caminho}`} plain onPress={() => verArquivo($, a.caminho)}>
+              <Text color={COR[a.git]}>{a.caminho}</Text>
+            </Button>
+          ),
+        )}
+      </Box>
+    )
+
+    return (
+      <Box flexDirection="column">
+        <Text bold>{nomeDaRaiz}/</Text>
+        {topo !== '' && <Text dimColor>{topo}</Text>}
+        {filtro ? soMudancas : arvore}
         <Box marginTop={1} flexDirection="column">
-          <Text dimColor>pasta: abre/fecha · arquivo: cita no prompt</Text>
+          <Text dimColor>pasta: abre/fecha · arquivo: mostra o conteúdo ou o diff</Text>
           {e.viewport?.isFullscreen === false && (
             <Text dimColor>sem mouse: ctrl+x tab entra · Tab anda · Enter escolhe · Esc sai</Text>
           )}
@@ -245,26 +401,66 @@ export const register: Register = on => {
             <Text color="yellow">modificado</Text> · <Text color="green">novo</Text>
           </Text>
         </Box>
-        <Box marginTop={1}>
+        <Box marginTop={1} gap={1}>
           <Button key="atualizar" label="Atualizar" hotkey="r" onPress={() => atualizar($)} />
+          <Button
+            key="filtro"
+            label={filtro ? 'Árvore completa' : 'Só alterados'}
+            hotkey="a"
+            onPress={() => update($, soAlterados, f => !f)}
+          />
         </Box>
       </Box>
     )
   })
 
-  // 4. Quando o painel fecha pelo X dele, lembra disso também.
+  // 4. A pré-visualização: o diff de um arquivo modificado, ou o conteúdo com números de linha.
+  //    Os botões ficam no topo, para não sumirem rolando um arquivo longo.
+  on('ui.render', { component: 'Pane', requestId: VISTA }, async ($, e) => {
+    const { Box, Button, Code, Text } = $.ui.resolve(e)
+    const v = await read($, visto)
+    if (!v) return <Text dimColor>Lendo…</Text>
+
+    return (
+      <Box flexDirection="column">
+        <Text bold>{v.caminho}</Text>
+        <Box gap={1} marginBottom={1}>
+          <Button key="citar" label="Citar no prompt" hotkey="c" onPress={() => mencionar($, v.caminho)} />
+          {v.temDiff && (
+            <Button
+              key="modo"
+              label={v.modo === 'diff' ? 'Ver conteúdo' : 'Ver diff'}
+              hotkey="d"
+              onPress={() => verArquivo($, v.caminho, v.modo === 'diff' ? 'conteudo' : 'diff')}
+            />
+          )}
+        </Box>
+        {v.aviso && <Text dimColor>{v.aviso}</Text>}
+        {v.texto !== '' &&
+          (v.modo === 'diff' ? (
+            <Code source={v.texto} path={v.caminho} format="diff" />
+          ) : (
+            <Code source={v.texto} path={v.caminho} startLine={1} />
+          ))}
+      </Box>
+    )
+  })
+
+  // 5. Quando um painel fecha pelo X dele, lembra disso também.
   on('ui.close', async ($, e, next) => {
     if (e.id === PAINEL) await update($, estaAberto, () => false)
+    if (e.id === VISTA) await update($, visto, () => null)
     return next(e)
   }).catch(($, e, next) => next(e)) // se o hook falhar, o painel fecha mesmo assim
 
-  // 5. Depois de cada turno o Claude pode ter criado ou mudado arquivos: relê a árvore e o git.
+  // 6. Depois de cada turno o Claude pode ter criado ou mudado arquivos: relê a árvore, o git e o arquivo aberto.
   on('turn.complete', async ($, e, next) => {
     if (await read($, estaAberto)) await atualizar($)
+    await releVisto($)
     return next(e)
   })
 
-  // 6. No /clear, lembra se o painel estava aberto; na conversa nova, abre de novo.
+  // 7. No /clear, lembra se o painel estava aberto; na conversa nova, abre de novo.
   //    Depois de um /clear não vem session.start: vem o SessionStart dos hooks clássicos, com source 'clear'.
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear') reabrirDepoisDoClear = await read($, estaAberto)

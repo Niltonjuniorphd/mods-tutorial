@@ -7,6 +7,7 @@ Neste capítulo você vai construir o mod [`arvore-arquivos`](../mods/arvore-arq
 
 ```
 mods-tutorial/
+main ↑1 · 2 modificados · 1 novo
 ├── ▾ docs/
 │   ├── 01-anatomia-de-um-mod.md
 │   └── ...
@@ -14,20 +15,25 @@ mods-tutorial/
 ├── CLAUDE.md
 └── README.md
 
-pasta: abre/fecha · arquivo: cita no prompt
+pasta: abre/fecha · arquivo: mostra o conteúdo ou o diff
 modificado · novo
 
-[Atualizar]
+[Atualizar] [Só alterados]
 ```
 
 No painel:
 
+- a **linha do topo** mostra a branch, quantos commits ela está à frente (`↑`) e atrás (`↓`) do remoto e quantos arquivos estão modificados e novos;
 - **clicar numa pasta** abre (`▾`) ou fecha (`▸`) a pasta. Todas começam fechadas;
-- **clicar num arquivo** escreve `@caminho/do/arquivo` no prompt, para você pedir algo ao Claude sobre ele;
+- **clicar num arquivo** abre uma segunda aba, a **pré-visualização**: o conteúdo do arquivo com números de linha ou, se ele está modificado, o diff contra o último commit. Nela, a tecla `d` alterna entre diff e conteúdo, e a tecla `c` escreve `@caminho/do/arquivo` no prompt, para você pedir algo ao Claude sobre ele;
+- o botão **Só alterados** (tecla `a`) troca a árvore pela lista dos arquivos modificados e novos;
 - o que o **`.gitignore`** ignora não aparece;
-- as **cores do git** marcam os arquivos: amarelo para modificado e verde para novo. Uma pasta com mudanças dentro ganha um `•` amarelo, mesmo fechada.
+- as **cores do git** marcam os arquivos: amarelo para modificado e verde para novo. Uma pasta com mudanças dentro ganha um `•` amarelo, mesmo fechada;
+- com um dos painéis aberto, a árvore, o git e o arquivo aberto são **relidos a cada 5 segundos**. Um `git pull` ou uma edição em outro programa aparecem sem você fazer nada.
 
 O comando `/arvore` também abre e fecha o painel.
+
+Com isso, o painel cobre o que o explorador e o *Source Control* do VS Code davam no dia a dia: ver a árvore, ler um arquivo e revisar o que mudou antes do commit, sem sair do terminal e sem gastar tokens (nada disso passa pelo Claude).
 
 > O painel fica ao lado da conversa quando o terminal tem pelo menos 110 colunas (no modo tela cheia). Em um terminal mais estreito, ele aparece acima do prompt.
 
@@ -45,7 +51,10 @@ O comando `/arvore` também abre e fecha o painel.
 | `$.ui.open` / `$.ui.close` | abrir e fechar o painel |
 | `$.ui.panes` | saber se o painel ainda existe depois de uma recarga do mod |
 | `$.fs.list` | listar o conteúdo de uma pasta |
-| `$.process.run` | rodar o `git` para saber o que está ignorado ou mudou |
+| `$.fs.read` / `$.fs.stat` | ler o começo de um arquivo e saber o tamanho dele |
+| `$.process.run` | rodar o `git` para saber o que está ignorado ou mudou, e para ler o diff |
+| `Code` | desenhar código com números de linha, ou um diff colorido |
+| `$.clock.every` | reler a árvore e o git a cada 5 segundos |
 | `$.prompt.fill` | escrever no prompt |
 | `$.command.register` | criar o comando `/arvore` |
 
@@ -59,6 +68,7 @@ mods/arvore-arquivos/
 │   ├── hooks.json
 │   └── register.tsx
 ├── tests/
+│   ├── arquivo.test.tsx
 │   ├── botao.test.tsx
 │   └── painel.test.tsx
 ├── types/
@@ -73,10 +83,10 @@ O `tsconfig.json` (uma linha, `"extends": "./.claude-plugin/types/tsconfig.json"
 ```json
 {
   "name": "arvore-arquivos",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "author": { "name": "Nilton" },
   "license": "MIT",
-  "description": "Um botão azul abaixo do prompt abre um painel à direita com a árvore de arquivos do projeto: pastas que abrem e fecham, cores do git e arquivos que se citam no prompt.",
+  "description": "Um botão azul abaixo do prompt abre um painel à direita com a árvore de arquivos do projeto: pastas que abrem e fecham, cores do git, branch, filtro de alterados e pré-visualização com diff de cada arquivo.",
   "types": "./types/index.d.ts"
 }
 ```
@@ -107,6 +117,28 @@ export type Linha = {
   git?: Git
 }
 
+// Um item modificado ou novo, para o filtro "só alterados".
+export type Alterado = {
+  caminho: string      // relativo à raiz; uma pasta nova termina em "/"
+  git: 'modificado' | 'novo'
+}
+
+// A linha do topo do painel: a branch e quanto ela está à frente e atrás do remoto.
+export type Branch = {
+  nome: string
+  aFrente: number
+  atras: number
+}
+
+// O arquivo aberto no painel de pré-visualização.
+export type Visto = {
+  caminho: string           // relativo à raiz
+  modo: 'conteudo' | 'diff'
+  texto: string             // o conteúdo ou o diff; vazio quando não há o que mostrar
+  temDiff: boolean          // o arquivo está modificado: o botão "Ver diff" aparece
+  aviso?: string            // arquivo binário, cortado ou ilegível
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'arvore-arquivos': {
@@ -114,12 +146,18 @@ declare module 'claude-code' {
       raiz: string
       abertas: string[]       // caminhos das pastas expandidas
       linhas: Shaped<Linha[]> // Shaped: a forma de Linha mudou desde a 0.2.0
+      alterados: Alterado[]
+      branch: Branch | null   // null fora de um repositório git
+      soAlterados: boolean
+      visto: Visto | null     // null com a pré-visualização fechada
     }
   }
 }
 ```
 
-O mod guarda quatro valores: se o painel está aberto, qual é a pasta raiz, quais pastas estão expandidas e as linhas da árvore. O `claude plugin validate` confere que o código só lê e escreve as chaves declaradas aqui.
+O mod guarda oito valores: se o painel está aberto, qual é a pasta raiz, quais pastas estão expandidas, as linhas da árvore, a lista do que mudou, a branch, se o filtro está ligado e o arquivo da pré-visualização. O `claude plugin validate` confere que o código só lê e escreve as chaves declaradas aqui.
+
+As quatro chaves novas da 0.4.0 não precisam de `Shaped`: uma chave que a versão anterior não gravava começa no valor inicial.
 
 ### Por que guardar em `$.state`, e não numa variável?
 
@@ -144,13 +182,17 @@ const raiz = atom({ plugin: 'arvore-arquivos', key: 'raiz' } as const, '')
 const abertas = atom({ plugin: 'arvore-arquivos', key: 'abertas' } as const, [])
 // shape: uma lista guardada pela 0.2.0 (sem `caminho`) é lida como [] e não quebra o desenho.
 const linhas = atom({ plugin: 'arvore-arquivos', key: 'linhas' } as const, [], { shape: 'linhas-2' })
+const alterados = atom({ plugin: 'arvore-arquivos', key: 'alterados' } as const, [])
+const branch = atom({ plugin: 'arvore-arquivos', key: 'branch' } as const, null)
+const soAlterados = atom({ plugin: 'arvore-arquivos', key: 'soAlterados' } as const, false)
+const visto = atom({ plugin: 'arvore-arquivos', key: 'visto' } as const, null)
 ```
 
 Um átomo é o endereço de um valor (`plugin` + `key`, as mesmas chaves do contrato) com o valor inicial dele.
 
 ### 5b. Perguntar ao git
 
-Para respeitar o `.gitignore`, o mod não lê o arquivo. Ler o `.gitignore` direito daria trabalho: há um em cada pasta, as regras têm `*`, `**` e `!`, e ainda existe o `.git/info/exclude` e o ignore global. Em vez disso, o mod pergunta ao próprio git, que já faz tudo isso. Com uma única chamada, ele descobre o que está ignorado, o que foi modificado e o que é novo:
+Para respeitar o `.gitignore`, o mod não lê o arquivo. Ler o `.gitignore` direito daria trabalho: há um em cada pasta, as regras têm `*`, `**` e `!`, e ainda existe o `.git/info/exclude` e o ignore global. Em vez disso, o mod pergunta ao próprio git, que já faz tudo isso. Com uma única chamada, ele descobre a branch, o que está ignorado, o que foi modificado e o que é novo:
 
 ```ts
 async function rodarGit($, pasta, args) {
@@ -172,7 +214,7 @@ async function lerGit($, pasta) {
   if (topo === undefined) return undefined   // não é um repositório git, ou o git falhou
   const prefixoGit = topo.trim()
 
-  const status = await rodarGit($, pasta, ['status', '--porcelain', '-z', '--ignored', '--', '.'])
+  const status = await rodarGit($, pasta, ['status', '--porcelain', '-z', '--branch', '--ignored', '--', '.'])
   // ...
 }
 ```
@@ -184,7 +226,7 @@ async function lerGit($, pasta) {
   - `GIT_OPTIONAL_LOCKS=0`: sem ela, o `git status` às vezes regrava o `.git/index` e trava o `index.lock`. Um `git commit` seu (ou do Claude) no mesmo instante falharia com `index.lock: File exists`. Com ela, o status só lê.
   - `timeoutMs: 4000`: o padrão do `$.process.run` é 30 s. Sem um limite menor, um git lento num repositório enorme deixaria o painel meio minuto sem abrir. Com 4 s, o pior caso são 8 s (dois comandos) e o painel abre sem as cores.
 - **`git rev-parse --show-prefix`** diz onde a pasta da sessão fica dentro do repositório: vazio na raiz, `mods/` se você abriu o Claude Code em `mods/`. Os caminhos do `git status` são relativos à raiz do repositório, e o prefixo é o que falta para ligá-los à pasta da sessão. Se o comando falhar (`exitCode` diferente de 0), a pasta não é um repositório. Nesse caso o mod devolve `undefined` e o painel mostra tudo, menos `.git` e `node_modules`.
-- **`git status --porcelain -z --ignored -- .`** devolve uma linha por item, no formato `XY caminho`, separadas por `\0`:
+- **`git status --porcelain -z --branch --ignored -- .`** devolve uma linha por item, no formato `XY caminho`, separadas por `\0`:
 
   | `XY` | Significa | No painel |
   |------|-----------|-----------|
@@ -195,36 +237,66 @@ async function lerGit($, pasta) {
 
   O `-z` (separar por `\0` em vez de quebra de linha) faz o git escrever os caminhos sem aspas nem escapes, mesmo os que têm espaço ou acento.
 
-A segunda metade da função percorre essas linhas:
+  O `--branch` acrescenta um primeiro item, que começa com `## `: `## main...origin/main [ahead 1, behind 2]`. Ele custa nada (é a mesma chamada) e dá a linha do topo do painel.
+
+A segunda metade da função percorre essas linhas e guarda tudo num objeto `info`:
 
 ```ts
+const info: InfoGit = { ignorados: new Set(), estados: new Map(), alterados: [] }
+// Com -z, cada item é "XY caminho" seguido de \0. Com --branch, o primeiro é "## branch".
+const itens = status.split('\0')
 for (let i = 0; i < itens.length; i++) {
   const item = itens[i]
   if (!item) continue
+  if (item.startsWith('## ')) {
+    info.branch = lerBranch(item.slice(3))
+    continue
+  }
   const xy = item.slice(0, 2)
   if (/[RC]/.test(xy)) i++ // renomeado/copiado: o item seguinte é o nome antigo
   const doRepositorio = item.slice(3).replace(/\/$/, '')
   if (!doRepositorio.startsWith(prefixoGit)) continue
   // Monta o caminho a partir da pasta da sessão, a mesma que o $.fs.list percorre.
-  const absoluto = `${pasta}/${doRepositorio.slice(prefixoGit.length)}`
+  const relativo = doRepositorio.slice(prefixoGit.length)
+  const absoluto = `${pasta}/${relativo}`
 
   if (xy === '!!') {
-    ignorados.add(absoluto)
+    info.ignorados.add(absoluto)
     continue
   }
-  estados.set(absoluto, xy === '??' || xy[0] === 'A' ? 'novo' : 'modificado')
+  const git = xy === '??' || xy[0] === 'A' ? 'novo' : 'modificado'
+  info.estados.set(absoluto, git)
+  info.alterados.push({ caminho: item.endsWith('/') ? `${relativo}/` : relativo, git })
 
   // Marca as pastas acima, para a mudança aparecer mesmo com elas recolhidas.
   for (let pai = absoluto.slice(0, absoluto.lastIndexOf('/')); pai.length > pasta.length; pai = pai.slice(0, pai.lastIndexOf('/'))) {
-    if (!estados.has(pai)) estados.set(pai, 'mudou-dentro')
+    if (!info.estados.has(pai)) info.estados.set(pai, 'mudou-dentro')
   }
 }
+info.alterados.sort((a, b) => a.caminho.localeCompare(b.caminho))
+return info
 ```
 
-- Pastas inteiras ignoradas ou novas vêm com `/` no fim (`dist/`), que o `.replace(/\/$/, '')` tira.
+- Pastas inteiras ignoradas ou novas vêm com `/` no fim (`dist/`), que o `.replace(/\/$/, '')` tira. Na lista `alterados` a barra volta, para o filtro "só alterados" saber que `src/nova/` é uma pasta.
 - Um arquivo renomeado ocupa dois itens: o nome novo e, logo depois, o antigo. O `i++` pula o antigo. O `R` pode estar em qualquer uma das duas colunas do `XY`, por isso o teste olha as duas.
 - O caminho absoluto é montado a partir de `pasta` (o `$.session.cwd()`), não da raiz que o git diz. Se a pasta da sessão é um link simbólico, o git devolveria o caminho real, diferente do que o `$.fs.list` percorre, e nenhuma cor bateria.
 - O laço de dentro sobe de pasta em pasta até a raiz e marca cada uma como `mudou-dentro`. É ele que põe o `•` em `mods/` quando você mexe em `mods/arvore-arquivos/hooks/register.tsx`.
+
+O item `## ` é lido por `lerBranch`:
+
+```ts
+// Lê a primeira linha do status com --branch, sem o "## ":
+// "main...origin/main [ahead 1, behind 2]", "main", "No commits yet on main", "HEAD (no branch)".
+function lerBranch(cabecalho: string): Branch {
+  const nome = /^(?:No commits yet on |Initial commit on )?(.+?)(?:\.\.\.\S+)?(?: \[.*\])?$/.exec(cabecalho)?.[1] ?? cabecalho
+  const numero = (re: RegExp) => Number(re.exec(cabecalho)?.[1] ?? 0)
+  return { nome, aFrente: numero(/ahead (\d+)/), atras: numero(/behind (\d+)/) }
+}
+```
+
+- A expressão regular tira o que vem depois do nome: `...origin/main` (o remoto que a branch segue) e `[ahead 1, behind 2]`. Numa branch sem remoto, o item é só `main`.
+- `ahead` e `behind` são buscados à parte, porque cada um pode faltar. O que falta vale 0.
+- O formato *porcelain* é estável entre versões do git e não muda com o idioma do sistema. Por isso o mod pode procurar pelas palavras em inglês.
 
 ### 5c. Montar a árvore
 
@@ -265,16 +337,24 @@ O módulo não tem acesso ao `fs` nem ao `child_process` do Node.js. Arquivos s�
 ### 5d. Abrir, fechar, atualizar e as ações do painel
 
 ```ts
+// Compara dois valores do $.state: só se grava o que mudou, e a releitura periódica não redesenha o painel à toa.
+const igual = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
 let leitura = 0
 
 async function atualizar($) {
   const esta = ++leitura
   const pasta = await $.session.cwd()
-  const ctx = { raiz: pasta, abertas: new Set(await read($, abertas)), git: await lerGit($, pasta) }
+  const git = await lerGit($, pasta)
+  const ctx = { raiz: pasta, abertas: new Set(await read($, abertas)), git }
   const novas = await montarArvore($, ctx)
   if (esta !== leitura) return // uma leitura mais nova começou depois desta: ela grava
-  await update($, raiz, () => pasta)
-  await update($, linhas, () => novas)
+  const mudancas = git?.alterados ?? []
+  const novaBranch = git?.branch ?? null
+  if ((await read($, raiz)) !== pasta) await update($, raiz, () => pasta)
+  if (!igual(await read($, linhas), novas)) await update($, linhas, () => novas)
+  if (!igual(await read($, alterados), mudancas)) await update($, alterados, () => mudancas)
+  if (!igual(await read($, branch), novaBranch)) await update($, branch, () => novaBranch)
 }
 
 async function alternarPasta($, caminho) {
@@ -291,6 +371,7 @@ async function abrir($) {
   await atualizar($)
   await $.ui.open({ id: PAINEL, title: TITULO })
   await update($, estaAberto, () => true)
+  ligarRelogio($)
 }
 
 async function fechar($) {
@@ -299,10 +380,12 @@ async function fechar($) {
 }
 ```
 
+- **`igual`** compara o valor novo com o guardado. Um `update` redesenha quem leu o valor, mesmo que ele não tenha mudado. Como a árvore é relida a cada 5 segundos (passo 5g), gravar sempre faria o painel piscar sem motivo. Comparar o texto JSON dos dois valores basta: eles são listas e objetos simples.
+- Por que um `if` por átomo, e não uma função `trocar($, atomo, valor)`? O `validate` precisa saber, só lendo o código, quais chaves cada `read` e `update` tocam. Uma função que recebe o átomo como parâmetro esconde isso, e o `validate` recusa: `the state library's read takes a source the scan can read`.
 - **`leitura`** conta as chamadas de `atualizar`. Duas podem se cruzar: você clica numa pasta enquanto o fim do turno relê a árvore. Sem o contador, a que terminasse por último gravaria, mesmo sendo a mais velha, e o clique pareceria perdido. Com ele, só a mais nova grava.
 - `$.ui.open` só *pede* o painel. Quem desenha o conteúdo é o hook do passo 5f. Os dois se encontram pelo `id`.
 - **`alternarPasta`** tira o caminho da lista `abertas` se ele estava lá, ou põe se não estava, e monta a árvore de novo. Fechar uma pasta não tira as subpastas da lista. Por isso, quando você a reabre, as subpastas que estavam abertas voltam abertas.
-- **`mencionar`** usa `$.prompt.fill` para escrever no prompt. `mode: 'insert'` põe o texto onde está o cursor e mantém o que você já digitou. Os outros modos são `'replace'` (troca tudo) e `'append'` (põe no fim). O `@caminho` é a mesma menção que você digitaria à mão: ao enviar, o Claude lê o arquivo. Um caminho com espaço vai entre aspas.
+- **`mencionar`** (chamada pela tecla `c` da pré-visualização, passo 5f') usa `$.prompt.fill` para escrever no prompt. `mode: 'insert'` põe o texto onde está o cursor e mantém o que você já digitou. Os outros modos são `'replace'` (troca tudo) e `'append'` (põe no fim). O `@caminho` é a mesma menção que você digitaria à mão: ao enviar, o Claude lê o arquivo. Um caminho com espaço vai entre aspas.
 
 ### 5e. O botão
 
@@ -368,7 +451,7 @@ Se você tentar pôr um `Button` num lugar que não aceita, o Claude Code pula o
         {l.git === 'mudou-dentro' && <Text color="yellow"> •</Text>}
       </Button>
     ) : (
-      <Button key={`arquivo:${l.caminho}`} plain onPress={() => mencionar($, l.caminho)}>
+      <Button key={`arquivo:${l.caminho}`} plain onPress={() => verArquivo($, l.caminho)}>
         <Text color={l.git ? COR[l.git] : undefined}>{l.nome}</Text>
       </Button>
     )}
@@ -382,6 +465,145 @@ Se você tentar pôr um `Button` num lugar que não aceita, o Claude Code pula o
 - Um `Button` aceita como filhos só texto e `<Text>`. Por isso o `•` é um segundo `<Text>`, e não um `<Box>`.
 - `COR` traduz o estado do git numa cor: `{ modificado: 'yellow', novo: 'green', 'mudou-dentro': 'yellow' }`.
 - O botão `Atualizar` tem `hotkey="r"`: com o painel em foco, a tecla `r` aperta o botão.
+- Clicar num arquivo chama `verArquivo` (passo 5f'), que abre a pré-visualização.
+
+O hook do painel monta duas listas e escolhe uma pelo filtro:
+
+```tsx
+// Uma pasta nova ("src/") aparece, mas não abre: o git a lista inteira, sem os arquivos de dentro.
+const soMudancas = (
+  <Box flexDirection="column">
+    {mudancas.length === 0 && <Text dimColor>(nenhum arquivo modificado ou novo)</Text>}
+    {mudancas.map(a =>
+      a.caminho.endsWith('/') ? (
+        <Text color={COR[a.git]}>{a.caminho}</Text>
+      ) : (
+        <Button key={`arquivo:${a.caminho}`} plain onPress={() => verArquivo($, a.caminho)}>
+          <Text color={COR[a.git]}>{a.caminho}</Text>
+        </Button>
+      ),
+    )}
+  </Box>
+)
+
+return (
+  <Box flexDirection="column">
+    <Text bold>{nomeDaRaiz}/</Text>
+    {topo !== '' && <Text dimColor>{topo}</Text>}
+    {filtro ? soMudancas : arvore}
+    {/* ... rodapé ... */}
+    <Box marginTop={1} gap={1}>
+      <Button key="atualizar" label="Atualizar" hotkey="r" onPress={() => atualizar($)} />
+      <Button
+        key="filtro"
+        label={filtro ? 'Árvore completa' : 'Só alterados'}
+        hotkey="a"
+        onPress={() => update($, soAlterados, f => !f)}
+      />
+    </Box>
+  </Box>
+)
+```
+
+- **`arvore`** é a lista do começo desta seção. **`soMudancas`** é a lista plana de `alterados`, com o caminho inteiro (`src/app.ts`), que é o que importa quando a pergunta é "o que mudou?".
+- Os botões das duas listas têm o mesmo `key` (`arquivo:src/app.ts`): o arquivo é o mesmo, só a lista muda.
+- O botão do filtro não relê nada: ele só inverte `soAlterados`, e o hook redesenha porque leu esse átomo.
+- **`topo`** vem de `resumo(branch, alterados)`, que monta `main ↑1 · 1 modificado · 1 novo`. Fora de um repositório git, `branch` é `null` e a linha não aparece.
+
+### 5f'. A pré-visualização
+
+Ler um arquivo pelo Claude custa tokens: o conteúdo entra no contexto. Para só *olhar* um arquivo, o mod lê o disco e desenha o texto num segundo painel, sem passar pelo modelo.
+
+```ts
+// Lê o diff do arquivo contra o último commit (o que está e o que não está no stage).
+// Devolve só a partir do primeiro "@@": o cabeçalho "diff --git ... index ..." não é um trecho de diff.
+// undefined quando não há trecho: arquivo binário, repositório sem commits ou git que falhou.
+async function lerDiff($, pasta, caminho) {
+  // --no-ext-diff e --no-textconv: o .git/config não escolhe um programa para rodar aqui.
+  const saida = await rodarGit($, pasta, ['diff', 'HEAD', '--no-color', '--no-ext-diff', '--no-textconv', '--', caminho])
+  const inicio = saida?.indexOf('@@') ?? -1
+  return saida !== undefined && inicio >= 0 ? saida.slice(inicio, inicio + LIMITE) : undefined
+}
+
+// Lê o começo do arquivo (até LIMITE bytes) e diz se foi cortado ou se é binário.
+async function lerConteudo($, absoluto) {
+  try {
+    const { size } = await $.fs.stat(absoluto)
+    const texto = await $.fs.read(absoluto, { length: LIMITE })
+    if (texto.includes('\0')) return { texto: '', aviso: 'Arquivo binário: não há texto para mostrar.' }
+    if (size > LIMITE) return { texto, aviso: `Mostrando os primeiros ${LIMITE / 1000} kB de ${Math.round(size / 1000)} kB.` }
+    return { texto }
+  } catch {
+    return { texto: '', aviso: 'Não foi possível ler o arquivo.' }
+  }
+}
+
+// Monta a pré-visualização de um arquivo: o diff se ele está modificado, senão o conteúdo.
+async function carregarVisto($, caminho, modo?) {
+  const pasta = (await read($, raiz)) || (await $.session.cwd())
+  const temDiff = (await read($, alterados)).some(a => a.caminho === caminho && a.git === 'modificado')
+  if ((modo ?? (temDiff ? 'diff' : 'conteudo')) === 'diff') {
+    const diff = await lerDiff($, pasta, caminho)
+    if (diff !== undefined) return { caminho, modo: 'diff', texto: diff, temDiff }
+  }
+  return { caminho, modo: 'conteudo', temDiff, ...(await lerConteudo($, `${pasta}/${caminho}`)) }
+}
+
+// Abre (ou troca) a pré-visualização. O foco vai para ela: as setas rolam o texto e as teclas c e d respondem.
+async function verArquivo($, caminho, modo?) {
+  await update($, visto, () => null) // some o arquivo anterior enquanto o novo é lido
+  await $.ui.open({ id: VISTA, title: caminho.split('/').pop() || caminho, focus: true })
+  ligarRelogio($)
+  const novo = await carregarVisto($, caminho, modo)
+  await update($, visto, () => novo)
+}
+```
+
+- **`git diff HEAD -- caminho`** compara o arquivo no disco com o último commit, juntando o que já foi para o stage (`git add`) e o que não foi. O `--` antes do caminho garante que um arquivo chamado `-x` não vire uma opção do git.
+- **`--no-ext-diff` e `--no-textconv`** têm o mesmo motivo do `core.fsmonitor=false` (passo 5b): o `.git/config` de um repositório pode mandar o `git diff` rodar um programa. Com as duas opções, ele só compara texto.
+- A saída do `git diff` começa com `diff --git`, `index ...`, `--- a/...` e `+++ b/...`. O elemento `Code` que desenha o diff espera trechos que começam em `@@ -1,3 +1,4 @@`. Por isso o mod corta tudo antes do primeiro `@@`. Sem nenhum `@@` (arquivo binário, ou repositório sem commit), `lerDiff` devolve `undefined` e a pré-visualização mostra o conteúdo.
+- **`$.fs.read(caminho, { length })`** lê só os primeiros `LIMITE` bytes (100 mil). Um painel desenha no máximo 100 mil caracteres, e um arquivo de log de 50 MB não precisa ser lido inteiro para mostrar o começo. **`$.fs.stat`** dá o tamanho para o aviso de corte.
+- Um arquivo binário (uma imagem, um `.zip`) tem bytes `\0`, que um texto não tem. Desenhá-lo daria caracteres sem sentido; o mod mostra um aviso.
+- **`focus: true`** no `$.ui.open` põe o teclado no painel novo. Com dois painéis abertos, o Claude Code mostra cada um como uma aba.
+
+O desenho da pré-visualização:
+
+```tsx
+on('ui.render', { component: 'Pane', requestId: VISTA }, async ($, e) => {
+  const { Box, Button, Code, Text } = $.ui.resolve(e)
+  const v = await read($, visto)
+  if (!v) return <Text dimColor>Lendo…</Text>
+
+  return (
+    <Box flexDirection="column">
+      <Text bold>{v.caminho}</Text>
+      <Box gap={1} marginBottom={1}>
+        <Button key="citar" label="Citar no prompt" hotkey="c" onPress={() => mencionar($, v.caminho)} />
+        {v.temDiff && (
+          <Button
+            key="modo"
+            label={v.modo === 'diff' ? 'Ver conteúdo' : 'Ver diff'}
+            hotkey="d"
+            onPress={() => verArquivo($, v.caminho, v.modo === 'diff' ? 'conteudo' : 'diff')}
+          />
+        )}
+      </Box>
+      {v.aviso && <Text dimColor>{v.aviso}</Text>}
+      {v.texto !== '' &&
+        (v.modo === 'diff' ? (
+          <Code source={v.texto} path={v.caminho} format="diff" />
+        ) : (
+          <Code source={v.texto} path={v.caminho} startLine={1} />
+        ))}
+    </Box>
+  )
+})
+```
+
+- **`Code`** desenha código. Com `path`, ele descobre a linguagem pela extensão (`.ts`, `.py`) e colore a sintaxe. `startLine={1}` liga a coluna de números de linha. Com `format="diff"`, ele desenha as linhas `+` em verde, as `-` em vermelho e os números de linha de cada lado.
+- Os botões ficam **no topo**: num arquivo longo, botões no fim sumiriam rolando o texto. Com o painel em foco, as teclas `c` e `d` os apertam de qualquer ponto.
+- O painel rola sozinho: com ele em foco, as setas e `PgUp`/`PgDn` movem o texto.
+
 - Fora da tela cheia (`e.viewport?.isFullscreen === false`), o rodapé do painel ganha a linha `sem mouse: ctrl+x tab entra · Tab anda · Enter escolhe · Esc sai`. Com o painel em foco, `Enter` aperta o botão onde está o foco, como um clique.
 
 ### 5g. Manter tudo em dia
@@ -389,18 +611,60 @@ Se você tentar pôr um `Button` num lugar que não aceita, o Claude Code pula o
 ```ts
 on('ui.close', async ($, e, next) => {
   if (e.id === PAINEL) await update($, estaAberto, () => false)
+  if (e.id === VISTA) await update($, visto, () => null)
   return next(e)
 }).catch(($, e, next) => next(e))
 
 on('turn.complete', async ($, e, next) => {
   if (await read($, estaAberto)) await atualizar($)
+  await releVisto($)
   return next(e)
 })
 ```
 
-- **`ui.close`** roda sempre que o painel fecha, inclusive pelo X do próprio painel, que não passa pelo `fechar()`. Assim o botão sabe que deve voltar a `≡ arquivos`.
+- **`ui.close`** roda sempre que um painel fecha, inclusive pelo X do próprio painel, que não passa pelo `fechar()`. Assim o botão sabe que deve voltar a `≡ arquivos`, e o relógio (abaixo) sabe que a pré-visualização fechou.
 - O **`.catch`** é uma rede de segurança. Se o hook der erro, `next(e)` deixa o painel fechar mesmo assim. O `validate` avisa (`gating hook without .catch`) quando um hook que pode bloquear uma ação não tem essa rede.
-- **`turn.complete`** roda no fim de cada resposta do Claude. Ele pode ter criado, apagado ou mudado arquivos, então o mod relê a árvore e pergunta ao git de novo. As cores se atualizam sozinhas.
+- **`turn.complete`** roda no fim de cada resposta do Claude. Ele pode ter criado, apagado ou mudado arquivos, então o mod relê a árvore, pergunta ao git de novo e relê o arquivo aberto (`releVisto`). As cores e o diff se atualizam sozinhos.
+
+Entre um turno e outro, o disco também muda: um `git pull`, um `git checkout` ou um editor em outro terminal. Para isso, o mod relê tudo a cada 5 segundos, enquanto um dos painéis está aberto:
+
+```ts
+// A releitura periódica: um só relógio, que só roda com um dos painéis aberto.
+let relogio: Timer | undefined
+let relendo = false
+
+function ligarRelogio($) {
+  if (relogio) return
+  relogio = $.clock.every(INTERVALO, () => {
+    if (relendo) return // a releitura anterior ainda não terminou (git lento): pula esta
+    relendo = true
+    reler($).finally(() => (relendo = false))
+  })
+}
+
+function desligarRelogio() {
+  relogio?.cancel()
+  relogio = undefined
+}
+
+async function reler($) {
+  try {
+    const arvoreAberta = await read($, estaAberto)
+    const arquivoAberto = (await read($, visto)) !== null
+    if (!arvoreAberta && !arquivoAberto) return desligarRelogio()
+    await atualizar($)
+    if (arquivoAberto) await releVisto($)
+  } catch {
+    // uma falha numa releitura não derruba o relógio: a próxima tenta de novo
+  }
+}
+```
+
+- **`$.clock.every(ms, fn)`** chama `fn` a cada `ms` milissegundos e devolve um `Timer`, cujo `cancel()` para o relógio. O módulo não tem `setInterval`: o tempo, como o disco, vem pelo `$`.
+- **Um relógio só.** `ligarRelogio` é chamado ao abrir a árvore e ao abrir a pré-visualização; o `if (relogio) return` impede um segundo relógio.
+- **O relógio se desliga sozinho.** Fechar um painel não chama `desligarRelogio` direto: a próxima volta de `reler` vê os dois painéis fechados e para. Assim o fechamento pelo X, pelo botão, pelo `/arvore` ou pelo `/clear` tem o mesmo efeito, sem um hook para cada caminho.
+- **`relendo`** evita voltas sobrepostas. Num repositório lento (em `/mnt/c` no WSL, por exemplo), o git pode levar mais de 5 segundos. Sem a trava, as releituras se empilhariam.
+- O custo é baixo: com o `igual` do passo 5d, uma volta em que nada mudou não grava nada nem redesenha. O que resta são duas chamadas ao git, que leem só a pasta local.
 
 ### 5g'. Sobreviver ao `/clear`
 
@@ -435,6 +699,8 @@ on('session.start', async ($, e, next) => {
   await $.command.register({ name: 'arvore', description: 'Abre ou fecha o painel com a árvore de arquivos' })
   const paineis = await $.ui.panes()
   if (!paineis.some(p => p.id === PAINEL)) await update($, estaAberto, () => false)
+  if (!paineis.some(p => p.id === VISTA)) await update($, visto, () => null)
+  if (paineis.some(p => p.id === PAINEL || p.id === VISTA)) ligarRelogio($)
   return next(e)
 })
 
@@ -442,7 +708,7 @@ on('command.run', { command: 'arvore' }, async ($, e) => {
   if (await read($, estaAberto)) { await fechar($); return { text: 'Painel de arquivos fechado.' } }
   await abrir($)
   if (e.presentation?.isFullscreen !== false) return { text: 'Painel de arquivos aberto.' }
-  return { text: `Painel de arquivos aberto acima do prompt. Use ctrl+x tab para entrar nele, ... ${DICA_TELA_CHEIA}` }
+  return { text: `Painel de arquivos aberto acima do prompt. Use ctrl+x tab para entrar nele, Tab para andar e Enter para abrir uma pasta ou ver um arquivo. ${DICA_TELA_CHEIA}` }
 })
 ```
 
@@ -450,7 +716,9 @@ O comando é registrado no `session.start` e respondido pelo hook `command.run`.
 
 `e.presentation` diz onde a resposta do comando vai aparecer: `isFullscreen` é o mesmo fato que o `e.viewport.isFullscreen` dos desenhos. Fora da tela cheia, a resposta ensina a usar o painel pelo teclado e termina com `DICA_TELA_CHEIA`: *Para o painel ao lado e cliques do mouse, inicie o Claude Code com CLAUDE_CODE_NO_FLICKER=1.*
 
-O `session.start` também roda a cada recarga do mod. Uma recarga pode tirar o painel da tela sem passar pelo hook `ui.close`, e o `$.state` sobrevive a ela: `estaAberto` ficaria `true` com o painel fechado, o botão mostraria `✕` e o fim de cada turno releria o disco à toa. `$.ui.panes()` lista os painéis do mod que existem agora; se o `arvore` não está entre eles, o hook acerta `estaAberto`.
+O `session.start` também roda a cada recarga do mod. Uma recarga pode tirar o painel da tela sem passar pelo hook `ui.close`, e o `$.state` sobrevive a ela: `estaAberto` ficaria `true` com o painel fechado, o botão mostraria `✕` e o fim de cada turno releria o disco à toa. `$.ui.panes()` lista os painéis do mod que existem agora; se o `arvore` não está entre eles, o hook acerta `estaAberto`, e o mesmo vale para a pré-visualização e o `visto`.
+
+A recarga também zera as variáveis do módulo, e o `relogio` é uma delas: o relógio antigo some com o módulo antigo. Se um dos painéis continua aberto, o `session.start` liga um relógio novo.
 
 ## Passo 6: conferir e rodar
 
@@ -464,14 +732,14 @@ O `--plugin-dir` pode ser repetido para carregar os dois mods juntos.
 O `validate` deve listar, entre outras linhas:
 
 ```
-./register.tsx hooks: session.start, command.run{command=arvore}, ui.render{component=SessionMode}, ui.render{component=Pane, requestId=arvore} ..., ui.close, turn.complete, session.end, classic.SessionStart
-./register.tsx calls: $.command.register, $.fs.list (via montarArvore), $.process.run (via rodarGit), $.prompt.fill (via mencionar), ...
-./register.tsx state writes: arvore-arquivos.abertas, arvore-arquivos.estaAberto, arvore-arquivos.linhas, arvore-arquivos.raiz
+./register.tsx hooks: session.start, command.run{command=arvore}, ui.render{component=SessionMode}, ui.render{component=Pane, requestId=arvore} ..., ui.render{component=Pane, requestId=arquivo} ..., ui.close, turn.complete, session.end, classic.SessionStart
+./register.tsx calls: $.clock.every (via ligarRelogio), $.command.register, $.fs.list (via montarArvore), $.fs.read (via lerConteudo), $.fs.stat (via lerConteudo), $.process.run (via rodarGit), $.prompt.fill (via mencionar), ...
+./register.tsx state writes: arvore-arquivos.abertas, arvore-arquivos.alterados, arvore-arquivos.branch, arvore-arquivos.estaAberto, arvore-arquivos.linhas, arvore-arquivos.raiz, arvore-arquivos.soAlterados, arvore-arquivos.visto
 ```
 
-A linha `calls` mostra o que o mod faz fora dele. É por ela que alguém que vai instalar o mod vê, sem ler o código, que ele roda programas (`$.process.run`) e escreve no prompt (`$.prompt.fill`).
+A linha `calls` mostra o que o mod faz fora dele. É por ela que alguém que vai instalar o mod vê, sem ler o código, que ele roda programas (`$.process.run`), lê arquivos (`$.fs.read`) e escreve no prompt (`$.prompt.fill`).
 
-Logo abaixo aparecem duas linhas que o `status-sessao` não tinha: `Hosts not read for: modules (1)` e `Hosts not declared`. Como o mod roda um programa, o `validate` avisa que não consegue saber, lendo o código, a quais endereços da rede esse programa chega, e lembra que eles podem ser declarados em `network.hosts` no `plugin.json`. O `git status` e o `git rev-parse` só leem a pasta local, então não há nada a declarar. O aviso `ICON_MISSING` é o mesmo do capítulo 2, e o resultado continua `✔ Validation passed`.
+Logo abaixo aparecem duas linhas que o `status-sessao` não tinha: `Hosts not read for: modules (1)` e `Hosts not declared`. Como o mod roda um programa, o `validate` avisa que não consegue saber, lendo o código, a quais endereços da rede esse programa chega, e lembra que eles podem ser declarados em `network.hosts` no `plugin.json`. O `git status`, o `git rev-parse` e o `git diff` só leem a pasta local, então não há nada a declarar. O aviso `ICON_MISSING` é o mesmo do capítulo 2, e o resultado continua `✔ Validation passed`.
 
 ### Testar o botão sem abrir o Claude Code
 
@@ -545,7 +813,23 @@ expect((await ui.find({ key: 'pasta:src' }))?.text).toBe('▾ src/ •')
 expect(await ui.find({ key: 'arquivo:src/app.ts' })).toBeDefined()
 ```
 
-Para o `prompt.fill`, a resposta falsa guarda o que o mod escreveu, e o teste confere:
+O `projeto(on)` também chama `mock.clock(on)`. Ao abrir o painel, o mod liga o relógio do passo 5g, e o `$.clock.every` precisa de uma resposta como qualquer outra chamada. O `mock.clock` responde com um relógio de mentira, que só anda quando o teste manda.
+
+### Testar a pré-visualização, o filtro e o relógio
+
+`tests/arquivo.test.tsx` monta um projeto com um arquivo modificado e um novo, e o `process.run` falso responde também ao `git diff`. O `$.ui.mount` do segundo painel usa `requestId: 'arquivo'`:
+
+```tsx
+await painel.press({ key: 'arquivo:src/app.ts' })
+
+const vista = await $.ui.mount(VISTA)
+// Só os trechos a partir do "@@": o cabeçalho do git não é um diff que o Code desenhe.
+expect((await vista.find({ type: 'Code' }))?.props).toMatchObject({ format: 'diff', source: DIFF.slice(DIFF.indexOf('@@')) })
+```
+
+O `Code` não guarda `key`, então o teste o procura pelo tipo (`{ type: 'Code' }`). O `props` devolvido mostra o que o mod mandou desenhar.
+
+Para o `prompt.fill`, a resposta falsa guarda o que o mod escreveu, e o teste aperta o botão `citar` da pré-visualização:
 
 ```tsx
 const escrito: string[] = []
@@ -554,8 +838,20 @@ on('prompt.fill', (_, e) => {
   return { isFilled: true, text: e.text, cursor: e.text.length }
 })
 // ...
-await ui.press({ key: 'arquivo:src/app.ts' })
-expect(escrito).toEqual(['@src/app.ts '])
+await painel.press({ key: 'arquivo:README.md' })
+const vista = await $.ui.mount(VISTA)
+await vista.press({ key: 'citar' })
+expect(escrito).toEqual(['@README.md '])
+```
+
+O relógio de mentira é o que permite testar a releitura periódica sem esperar 5 segundos de verdade. `relogio.advance(5000)` anda o relógio e roda o que estava marcado para esse tempo:
+
+```tsx
+// Um arquivo aparece no disco (um git pull, um editor externo): sem turno, a árvore o mostra.
+DISCO['/projeto']!.push(arquivo('CHANGELOG.md'))
+await relogio.advance(5000)
+expect(statusLidos()).toBe(2)
+expect(await painel.find({ key: 'arquivo:CHANGELOG.md' })).toBeDefined()
 ```
 
 Rode os testes com:
@@ -565,6 +861,15 @@ claude plugin test mods/arvore-arquivos
 ```
 
 ```
+tests/arquivo.test.tsx:
+(pass) o topo do painel mostra a branch, o que falta enviar e o total de mudanças
+(pass) clicar num arquivo novo mostra o conteúdo com números de linha
+(pass) clicar num arquivo modificado mostra o diff, e d alterna para o conteúdo
+(pass) na pré-visualização, c escreve @caminho no prompt
+(pass) um arquivo binário não é desenhado como texto
+(pass) o filtro mostra só os arquivos modificados e novos
+(pass) com o painel aberto, a árvore é relida a cada 5 s; fechado, o relógio para
+
 tests/botao.test.tsx:
 (pass) o botão abre e fecha o painel
 (pass) os modos do Claude Code continuam aparecendo
@@ -573,7 +878,6 @@ tests/botao.test.tsx:
 tests/painel.test.tsx:
 (pass) esconde o que o .gitignore ignora e marca a pasta com mudanças
 (pass) clicar numa pasta abre e fecha
-(pass) clicar num arquivo escreve @caminho no prompt
 (pass) fora de um repositório git, mostra tudo menos .git e node_modules
 (pass) o git roda sem fsmonitor, sem gravar o índice e com tempo limite
 (pass) numa subpasta do repositório, as cores continuam certas
@@ -593,6 +897,8 @@ Um evento aceita um `on(...)` só por teste (o segundo falha com `registered twi
 - Troque `mode: 'insert'` por `'replace'` em `mencionar` e veja o prompt ser trocado inteiro.
 - Deixe as pastas da raiz abertas desde o início: no átomo `abertas`, troque `[]` por `['docs', 'mods']`.
 - Mostre o tamanho de cada arquivo: `$.fs.list` já traz `size` em bytes.
+- Mude `INTERVALO` para `2000` e veja a árvore acompanhar um `git checkout` quase na hora. Qual o custo de um intervalo muito curto num repositório grande?
+- Na pré-visualização, mostre o diff só do que **não** está no stage: troque `'diff', 'HEAD'` por `'diff'` em `lerDiff`.
 - Pinte os arquivos apagados: o git os marca com `D`, mas eles não estão mais no disco. Como fazer o painel mostrá-los riscados (`strikethrough`)?
 
 Próximo: [4. Distribuir um mod pelo GitHub](04-distribuir-no-github.md).

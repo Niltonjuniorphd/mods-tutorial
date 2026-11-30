@@ -1,8 +1,8 @@
 {
   "name": "arvore-arquivos",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "author": { "name": "Nilton" },
   "license": "MIT",
-  "description": "Um botão azul abaixo do prompt abre um painel à direita com a árvore de arquivos do projeto: pastas que abrem e fecham, cores do git e arquivos que se citam no prompt.",
+  "description": "Um botão azul abaixo do prompt abre um painel à direita com a árvore de arquivos do projeto: pastas que abrem e fecham, cores do git, branch, filtro de alterados e pré-visualização com diff de cada arquivo.",
   "types": "./types/index.d.ts"
 }
