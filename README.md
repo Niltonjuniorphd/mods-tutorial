@@ -51,7 +51,7 @@ Responda `y` para adicionar o marketplace e aperte Enter para o escopo **user**.
 
 ## Os indicadores do `status-sessao`
 
-O `status-sessao` acrescenta cinco indicadores no fim da linha de dicas abaixo do prompt:
+O `status-sessao` acrescenta cinco indicadores numa linha própria, logo abaixo da linha de dicas do prompt:
 
 ```
 sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache-hit 99.6% (+150)

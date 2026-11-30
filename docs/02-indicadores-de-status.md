@@ -1,10 +1,13 @@
 # 2. Indicadores de status abaixo do prompt
 
-Neste capítulo você vai construir o mod [`status-sessao`](../mods/status-sessao). Ele acrescenta cinco indicadores no fim da linha de dicas que o Claude Code já desenha abaixo do prompt (a do `? for shortcuts` e do modo de permissão). O Claude Code separa o que já estava na linha dos indicadores com `·`, e os indicadores são separados entre si por `|`:
+Neste capítulo você vai construir o mod [`status-sessao`](../mods/status-sessao). Ele acrescenta cinco indicadores numa linha própria, logo abaixo da linha de dicas que o Claude Code já desenha abaixo do prompt (a do `? for shortcuts` e do modo de permissão). Os indicadores são separados entre si por `|`:
 
 ```
-? for shortcuts · sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache-hit 99.6% (+150)
+? for shortcuts
+sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache-hit 99.6% (+150)
 ```
+
+Numa linha própria, os indicadores não são empurrados nem cortados quando a linha de dicas cresce (`esc to interrupt`, o modo de permissão, as pílulas de tarefas em segundo plano).
 
 1. **sessão**: quanto da janela de uso de 5 horas da sua assinatura já foi gasto.
 2. **semana**: quanto da janela de uso semanal (7 dias) já foi gasto.
@@ -15,7 +18,7 @@ Neste capítulo você vai construir o mod [`status-sessao`](../mods/status-sessa
 Os indicadores mostram o agora. Para avaliar o seu jeito de trabalhar (economia de tokens, cuidado com o contexto, custo de cada tarefa), o mod também guarda o passado e avisa na hora certa (Passo 5):
 
 - **avisos**: uma notificação quando o contexto passa de 60% e de 80%, e outra quando o cache expira e um turno regrava muitos tokens;
-- **`| compact 1 | agentes 2`** no fim da linha, só quando a tarefa teve compactações ou subagentes;
+- **`| compact 1 | agentes 2`** no fim da linha dos indicadores, só quando a tarefa teve compactações ou subagentes;
 - **`/relatorio`**: um painel com o que ocupa o contexto agora, os números da tarefa atual e o histórico das anteriores, com o custo por dia e por pasta.
 
 ## Passo 1: criar as pastas
@@ -49,10 +52,10 @@ O `tsconfig.json` tem uma linha só, `{ "extends": "./.claude-plugin/types/tscon
 ```json
 {
   "name": "status-sessao",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "author": { "name": "Nilton" },
   "license": "MIT",
-  "description": "Mostra na linha de dicas abaixo do prompt o uso da sessão (limite de 5h), o uso semanal, o uso da janela de contexto, o custo da tarefa desde o /clear e o cache-hit; avisa quando o contexto enche ou o cache expira; /relatorio abre um painel com a composição do contexto e o histórico de custo das tarefas.",
+  "description": "Mostra numa linha abaixo da linha de dicas do prompt o uso da sessão (limite de 5h), o uso semanal, o uso da janela de contexto, o custo da tarefa desde o /clear e o cache-hit; avisa quando o contexto enche ou o cache expira; /relatorio abre um painel com a composição do contexto e o histórico de custo das tarefas.",
   "types": "./types/index.d.ts"
 }
 ```
@@ -309,11 +312,12 @@ export const register: Register = on => {
   })
 
   // A linha de dicas abaixo do prompt ("? for shortcuts", o modo de permissão...).
-  // 'tail' acrescenta texto no fim dela, na mesma linha, sem apagar o que o motor desenha.
-  // Se outro mod já pôs um 'tail', os indicadores vão depois dele em vez de apagá-lo.
+  // O hook devolve uma coluna: em cima, a linha do motor como ele a desenha (await next(e));
+  // embaixo, uma linha só dos indicadores. Assim a linha do motor pode crescer sem empurrá-los.
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
     const t = await read($, texto)
     if (!t) return next(e)
+    const { Box, Text } = $.ui.resolve(e)
     const tarefa = indicadorTarefa(await read($, custo), await read($, custoInicio))
     const c = indicadorCache(await read($, cache), await read($, gravado))
     // Compactações e subagentes só aparecem quando há algum.
@@ -321,7 +325,14 @@ export const register: Register = on => {
     const ag = await read($, agentes)
     const extra = `${comp ? ` | compact ${comp}` : ''}${ag ? ` | agentes ${ag}` : ''}`
     const nosso = `${t} | ${tarefa} | ${c}${extra}`
-    return next({ ...e, props: { ...e.props, tail: e.props.tail ? `${e.props.tail} | ${nosso}` : nosso } })
+    return (
+      <Box flexDirection="column">
+        {await next(e)}
+        <Text dimColor wrap="truncate-end">
+          {nosso}
+        </Text>
+      </Box>
+    )
   })
 }
 ```
@@ -335,11 +346,11 @@ Entre o `session.end` e o `ui.render` o arquivo tem mais hooks (`session.compact
 - **`session.measure`** é disparado pelo Claude Code quando os números mudam: depois de cada turno, quando uma janela de uso sobe um ponto inteiro ou quando o custo cresce. Os números já chegam em `e`, então o hook não precisa pedir nada.
 - **`turn.complete`** roda no fim de cada turno e guarda a taxa de acerto do cache e os tokens gravados (`cache_creation_input_tokens`). `e.usage` pode faltar (um turno interrompido antes da resposta, por exemplo), por isso o `if`. O evento também chega no fim de cada turno de um **subagente**, com `e.agentId`. Um subagente começa com o contexto vazio, então o cache-hit dele é baixo e diz nada sobre a sua conversa. Até a 0.5.3 o mod não fazia essa distinção, e um subagente fazia o indicador cair para perto de 0%. O `!e.agentId` deixa esses turnos de fora. As somas (`turnos`, `entrada`, `lidoDoCache`) e o aviso de cache expirado são do Passo 5.
 - **`session.end`** roda quando a conversa termina. Um `/clear` chega aqui com `e.reason === 'clear'`. O hook guarda o custo daquele momento como início da próxima tarefa e apaga os números de cache do turno anterior. A primeira linha, `guardarTarefa`, vale para qualquer fim (Passo 5a).
-- **`ui.render` em `PromptHint`** é chamado quando o Claude Code desenha a linha de dicas abaixo do prompt. `e.props.tail` é um texto que o Claude Code desenha, apagado, no fim dessa linha, sem trocar o que ela já mostra. O hook copia `e` com um `tail` novo e o passa para `next`, que desenha a linha. Se um mod acima deste já pôs um `tail`, os indicadores entram depois dele, separados por `|`, em vez de apagá-lo. O Claude Code põe um `·` entre a linha e o `tail`, então o texto não precisa começar com separador. Antes dos primeiros números, `t` é `''` e o hook passa `e` sem mudança. `extra` acrescenta `| compact 1 | agentes 2` só quando há compactações ou subagentes (Passo 5d).
+- **`ui.render` em `PromptHint`** é chamado quando o Claude Code desenha a linha de dicas abaixo do prompt. O hook devolve uma árvore própria: um `Box` em coluna (`flexDirection="column"`) com duas linhas. A primeira é `await next(e)`, a linha de dicas exatamente como o Claude Code (e qualquer mod abaixo deste) a desenharia; ela continua mudando sozinha (`esc to interrupt` durante um turno, o modo de permissão). A segunda é um `Text` com os indicadores, apagado (`dimColor`) como a linha de cima; se a janela for estreita, `wrap="truncate-end"` corta o fim em vez de quebrar em duas linhas. `Box` e `Text` vêm de `$.ui.resolve(e)`, a tabela de elementos da superfície que está desenhando. Antes dos primeiros números, `t` é `''` e o hook passa `e` sem mudança. `extra` acrescenta `| compact 1 | agentes 2` só quando há compactações ou subagentes (Passo 5d).
 
 > **O que o `/clear` apaga.** O `/clear` encerra a conversa e o processo continua com outro id de sessão. Os valores em `$.state` são da conversa: na nova, todos os átomos voltam ao valor inicial. Sem o hook `classic.SessionStart`, `texto` voltava a `''` e os indicadores sumiam até o `session.measure` do primeiro turno. Por isso o início da tarefa passa por `inicioDaProxima`, uma variável do módulo: ela sobrevive ao `/clear` (o módulo continua carregado), mas não a uma recarga do mod.
 
-> Na versão 0.1.0 o mod usava `$.ui.status(texto)`. Essa chamada é mais simples, mas desenha uma linha própria, acima da linha de dicas. Com `tail`, tudo fica numa linha só.
+> Na versão 0.1.0 o mod usava `$.ui.status(texto)`. Essa chamada é mais simples, mas desenha uma linha própria, acima da linha de dicas. Da 0.2.0 à 0.6.0 o mod usava `e.props.tail`, um texto que o Claude Code desenha no fim da própria linha de dicas: tudo ficava numa linha só, mas quando a linha de dicas crescia ela empurrava os indicadores para a direita e o fim deles era cortado. Desde a 0.6.1 os indicadores ficam numa linha própria, abaixo da linha de dicas.
 
 ## Passo 5: medir o workflow
 
@@ -519,7 +530,7 @@ Na sessão aberta, mande qualquer mensagem. Quando a resposta terminar, os núme
 
 ### Os testes
 
-`tests/indicadores.test.tsx` faz o papel do motor: responde `$.session.usage()`, desenha a linha de dicas com o `tail` que o mod montou e dispara os eventos (`$.session.measure`, `$.turn.complete`, `$.session.end`, `$.classic.SessionStart`, `$.session.compact` e `$.agent.spawn`). Dois testes simulam o `/clear`, um com o total mantido e outro com o total zerado.
+`tests/indicadores.test.tsx` faz o papel do motor: responde `$.session.usage()`, desenha a linha de dicas (`? for shortcuts`) e dispara os eventos (`$.session.measure`, `$.turn.complete`, `$.session.end`, `$.classic.SessionStart`, `$.session.compact` e `$.agent.spawn`). Dois testes simulam o `/clear`, um com o total mantido e outro com o total zerado.
 
 O motor de mentira também responde as chamadas do Passo 5. Os avisos vão para uma lista, que o teste confere. O `$.store` é um objeto comum, que o teste lê depois do `/clear`. O relógio vem de `mock.clock(on, { now })`, que começa na hora dada e só anda com `relogio.advance(ms)`:
 
@@ -540,7 +551,7 @@ on('store.set', (_, e) => {
 const relogio = mock.clock(on, { now: Date.UTC(2026, 10, 30, 12, 0) })
 ```
 
-O teste do subagente falha na versão 0.5.3: lá, o turno do subagente mudava o cache-hit para `0.0%`.
+O teste "a linha de dicas do motor fica intacta" falha na versão 0.6.0: lá, os indicadores iam para o fim da própria linha de dicas. O teste do subagente falha na versão 0.5.3: lá, o turno do subagente mudava o cache-hit para `0.0%`.
 
 ```bash
 claude plugin test mods/status-sessao
@@ -548,7 +559,8 @@ claude plugin test mods/status-sessao
 
 ```
 tests/indicadores.test.tsx:
-(pass) mostra os cinco indicadores no fim da linha de dicas
+(pass) mostra os cinco indicadores numa linha abaixo da linha de dicas
+(pass) a linha de dicas do motor fica intacta, acima dos indicadores
 (pass) o custo da tarefa recomeça no /clear quando o motor não zera o total
 (pass) o custo da tarefa continua certo quando o motor zera o total no /clear
 (pass) números perto de um milhão viram "M", não "1000k"

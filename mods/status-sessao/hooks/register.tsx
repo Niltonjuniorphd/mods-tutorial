@@ -336,11 +336,12 @@ export const register: Register = on => {
   })
 
   // A linha de dicas abaixo do prompt ("? for shortcuts", o modo de permissão...).
-  // 'tail' acrescenta texto no fim dela, na mesma linha, sem apagar o que o motor desenha.
-  // Se outro mod já pôs um 'tail', os indicadores vão depois dele em vez de apagá-lo.
+  // O hook devolve uma coluna: em cima, a linha do motor como ele a desenha (await next(e));
+  // embaixo, uma linha só dos indicadores. Assim a linha do motor pode crescer sem empurrá-los.
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
     const t = await read($, texto)
     if (!t) return next(e)
+    const { Box, Text } = $.ui.resolve(e)
     const tarefa = indicadorTarefa(await read($, custo), await read($, custoInicio))
     const c = indicadorCache(await read($, cache), await read($, gravado))
     // Compactações e subagentes só aparecem quando há algum.
@@ -348,6 +349,13 @@ export const register: Register = on => {
     const ag = await read($, agentes)
     const extra = `${comp ? ` | compact ${comp}` : ''}${ag ? ` | agentes ${ag}` : ''}`
     const nosso = `${t} | ${tarefa} | ${c}${extra}`
-    return next({ ...e, props: { ...e.props, tail: e.props.tail ? `${e.props.tail} | ${nosso}` : nosso } })
+    return (
+      <Box flexDirection="column">
+        {await next(e)}
+        <Text dimColor wrap="truncate-end">
+          {nosso}
+        </Text>
+      </Box>
+    )
   })
 }

@@ -40,7 +40,7 @@ Não confunda os dois arquivos:
     {
       "name": "status-sessao",
       "source": "./mods/status-sessao",
-      "description": "Mostra na linha de dicas abaixo do prompt o uso da sessão (limite de 5h), o uso semanal, o uso da janela de contexto, o custo da tarefa desde o /clear e o cache-hit; avisa quando o contexto enche ou o cache expira; /relatorio abre um painel com a composição do contexto e o histórico de custo das tarefas."
+      "description": "Mostra numa linha abaixo da linha de dicas do prompt o uso da sessão (limite de 5h), o uso semanal, o uso da janela de contexto, o custo da tarefa desde o /clear e o cache-hit; avisa quando o contexto enche ou o cache expira; /relatorio abre um painel com a composição do contexto e o histórico de custo das tarefas."
     },
     {
       "name": "arvore-arquivos",

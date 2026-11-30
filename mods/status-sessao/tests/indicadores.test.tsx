@@ -21,7 +21,7 @@ const LIMITES = [
   { kind: 'seven_day', percentUsed: 9 },
 ]
 
-// O motor de mentira: desenha a linha de dicas com o 'tail' no fim, e responde
+// O motor de mentira: desenha a linha de dicas (com o 'tail', se houver), e responde
 // $.session.usage() com o custo que o teste guardar em `estado.usd`.
 // Devolve os avisos (toasts) que o mod mostrou e o relógio, que só anda quando o teste manda.
 function motor(on: Parameters<TestBody>[1], estado: { usd: number }, guardado: Record<string, unknown> = {}) {
@@ -46,7 +46,7 @@ function motor(on: Parameters<TestBody>[1], estado: { usd: number }, guardado: R
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
     const props = e.props as { hint: string; tail?: string }
-    return <Text>{props.tail ?? ''}</Text>
+    return <Text >{props.tail ? `${props.hint} · ${props.tail}` : props.hint}</Text>
   })
   // Com { breakdown }, o contexto vem dividido por categoria, como o /context mostra.
   on('session.usage', (_, e) => ({
@@ -74,14 +74,15 @@ async function limpar($: Parameters<TestBody>[0]) {
   await $.classic.SessionStart({ source: 'clear' } as never)
 }
 
+// A linha dos indicadores, abaixo da linha de dicas.
 async function linha($: Parameters<TestBody>[0]) {
   const ui = await $.ui.mount(DICAS)
-  const texto = (await ui.find({ type: 'Text' }))?.text
+  const texto = (await ui.findAll({ type: 'Text' })).at(-1)?.text
   await ui.unmount()
   return texto
 }
 
-test('mostra os cinco indicadores no fim da linha de dicas', async ($, on) => {
+test('mostra os cinco indicadores numa linha abaixo da linha de dicas', async ($, on) => {
   const estado = { usd: 0.38 }
   motor(on, estado)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as never)
@@ -94,6 +95,16 @@ test('mostra os cinco indicadores no fim da linha de dicas', async ($, on) => {
   expect(await linha($)).toBe(
     'sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache-hit 86.6% (+150)',
   )
+})
+
+test('a linha de dicas do motor fica intacta, acima dos indicadores', async ($, on) => {
+  motor(on, { usd: 0.38 })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as never)
+
+  const ui = await $.ui.mount(DICAS)
+  const textos = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+  await ui.unmount()
+  expect(textos).toEqual(['? for shortcuts', 'sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache-hit --'])
 })
 
 test('o custo da tarefa recomeça no /clear quando o motor não zera o total', async ($, on) => {
