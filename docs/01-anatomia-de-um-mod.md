@@ -21,12 +21,14 @@ meu-mod/
 {
   "name": "meu-mod",
   "version": "0.1.0",
+  "author": { "name": "Seu nome" },
   "description": "Uma linha dizendo o que o mod faz."
 }
 ```
 
 - `name` identifica o mod. É também o nome usado para instalar (capítulo 4).
 - `version` muda a cada versão que você publica.
+- `author` diz quem fez o mod. É opcional, mas sem ele o `validate` avisa `No author information provided`.
 
 ### `hooks/hooks.json`: o ponto de entrada
 

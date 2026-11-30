@@ -15,8 +15,26 @@ Neste capítulo você vai construir o mod [`status-sessao`](../mods/status-sessa
 ## Passo 1: criar as pastas
 
 ```bash
-mkdir -p mods/status-sessao/.claude-plugin mods/status-sessao/hooks mods/status-sessao/types
+mkdir -p mods/status-sessao/.claude-plugin mods/status-sessao/hooks mods/status-sessao/types mods/status-sessao/tests
 ```
+
+No fim, a pasta fica assim:
+
+```
+mods/status-sessao/
+├── .claude-plugin/
+│   └── plugin.json
+├── hooks/
+│   ├── hooks.json
+│   └── register.ts
+├── tests/
+│   └── indicadores.test.tsx
+├── types/
+│   └── index.d.ts
+└── tsconfig.json
+```
+
+O `tsconfig.json` tem uma linha só, `{ "extends": "./.claude-plugin/types/tsconfig.json" }`. Ele serve para o editor e o `tsc` entenderem os tipos da API. A pasta `.claude-plugin/types/` para onde ele aponta é escrita pelo Claude Code quando carrega o mod com `--plugin-dir` (Passo 5).
 
 ## Passo 2: o manifesto
 
@@ -100,6 +118,13 @@ Esses números somam todas as requisições do turno: um turno com chamadas de f
 ### 4b. Funções que montam o texto
 
 ```ts
+const curto = (n: number) =>
+  n >= 999_500
+    ? `${+(n / 1_000_000).toFixed(1)}M`
+    : n >= 1000
+      ? `${(n / 1000).toFixed(n >= 99_950 ? 0 : 1)}k`
+      : `${n}`
+
 const indicadorJanela = (limites: SessionRateLimit[], kind: string, rotulo: string) => {
   const janela = limites.find(l => l.kind === kind)
   return janela ? `${rotulo} ${janela.percentUsed}%` : `${rotulo} --`
@@ -127,6 +152,7 @@ const taxaCache = (u: TurnUsage) => {
 
 São funções comuns, sem nada do Claude Code. Separar o texto assim deixa os hooks curtos.
 
+- **`curto`** escreve um número de tokens de forma curta: `150` fica `150`, `41234` fica `41.2k`, `200000` fica `200k` e `1000000` fica `1M`. Acima de 100 mil, o `k` vai sem casa decimal. Os limites `99_950` e `999_500` ficam onde o arredondamento muda de unidade: sem eles, `999_950` viraria `1000k` em vez de `1M`. O `+` na frente de `toFixed(1)` tira o `.0` que sobraria (`"1.0"` vira `1`, e o texto fica `1M`).
 - **`indicadorJanela`** serve para as duas janelas de uso: recebe a lista, o `kind` que procura e o rótulo que aparece na tela. `indicadorJanela(limites, 'five_hour', 'sessão')` dá `sessão 23%`, e `indicadorJanela(limites, 'seven_day', 'semana')` dá `semana 9%`.
 - **`indicadorTarefa`** subtrai do custo total o início da tarefa. O `Math.max(0, ...)` impede um valor negativo.
 - **`inicioDaTarefa`** decide onde a tarefa começa, uma vez só, logo depois do `/clear`. Se o total lido nessa hora é *menor* que o total do fim da tarefa anterior, o Claude Code zerou o total no `/clear`, e a tarefa começa do zero. Senão, ela começa no total do fim da anterior. Até a 0.5.2 essa comparação ficava em `indicadorTarefa` e era refeita a cada desenho. Com o total zerado, ela dava certo só até a tarefa nova passar do custo da anterior: daí em diante a conta voltava a subtrair o início antigo.
@@ -253,6 +279,8 @@ O `validate` deve listar:
 ```
 
 `read` e `update` aparecem como `$.state.get` e `$.state.set`, que são as chamadas que eles fazem por baixo.
+
+Depois dessas linhas, o `validate` faz as verificações do diretório de plugins (o catálogo para onde os plugins são enviados) e mostra o aviso `⚠ ... icon: No icon (ICON_MISSING)`. Esse aviso só importa para quem envia o mod a esse catálogo. Ele não muda o resultado, que continua `✔ Validation passed`.
 
 Na sessão aberta, mande qualquer mensagem. Quando a resposta terminar, os números são atualizados. Depois digite `/clear`: os indicadores continuam na linha, `tarefa` volta para `~$0.00` e `cache-hit` para `--`.
 

@@ -242,11 +242,13 @@ async function montarArvore($, ctx, relativa = '', prefixo = '', herdado?) {
     .sort(/* pastas primeiro, depois ordem alfabética */)
 
   for (const [i, item] of itens.entries()) {
+    const ehUltimo = i === itens.length - 1
+    const ehPasta = item.kind === 'dir'
     const caminho = relativa ? `${relativa}/${item.name}` : item.name
     const estaAberta = ehPasta && ctx.abertas.has(caminho)
     // Dentro de uma pasta nova, tudo é novo: o git lista só a pasta.
     const git = herdado ?? ctx.git?.estados.get(`${absoluta}/${item.name}`)
-    // uma linha com ├── ou └──; se a pasta está aberta, chama a si mesma
+    // uma linha com ├── (ou └── se ehUltimo); se a pasta está aberta, chama a si mesma
   }
 }
 ```
@@ -468,6 +470,8 @@ O `validate` deve listar, entre outras linhas:
 ```
 
 A linha `calls` mostra o que o mod faz fora dele. É por ela que alguém que vai instalar o mod vê, sem ler o código, que ele roda programas (`$.process.run`) e escreve no prompt (`$.prompt.fill`).
+
+Logo abaixo aparecem duas linhas que o `status-sessao` não tinha: `Hosts not read for: modules (1)` e `Hosts not declared`. Como o mod roda um programa, o `validate` avisa que não consegue saber, lendo o código, a quais endereços da rede esse programa chega, e lembra que eles podem ser declarados em `network.hosts` no `plugin.json`. O `git status` e o `git rev-parse` só leem a pasta local, então não há nada a declarar. O aviso `ICON_MISSING` é o mesmo do capítulo 2, e o resultado continua `✔ Validation passed`.
 
 ### Testar o botão sem abrir o Claude Code
 

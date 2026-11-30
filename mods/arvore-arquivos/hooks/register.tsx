@@ -171,7 +171,8 @@ export const register: Register = on => {
       return { text: 'Painel de arquivos fechado.' }
     }
     await abrir($)
-    // presentation ausente (uma chamada sem terminal): trata como tela cheia, sem a dica.
+    // isFullscreen é false fora da tela cheia e também sem terminal (claude -p): nos dois casos vai a dica.
+    // O ?. só protege contra um motor antigo que não mande presentation: aí trata como tela cheia.
     if (e.presentation?.isFullscreen !== false) return { text: 'Painel de arquivos aberto.' }
     // Sem cliques: explica como usar o painel pelo teclado e como ter a tela cheia.
     return { text: `Painel de arquivos aberto acima do prompt. Use ctrl+x tab para entrar nele, Tab para andar e Enter para abrir uma pasta ou citar um arquivo. ${DICA_TELA_CHEIA}` }

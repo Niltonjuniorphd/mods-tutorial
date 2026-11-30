@@ -75,6 +75,8 @@ Validating hooks: .../mods/arvore-arquivos/hooks/hooks.json
 
 Se um `plugin.json` não tiver `author`, o resultado é `Validation passed with warnings`, com o aviso `No author information provided`. O campo é opcional, mas os dois mods deste repositório o têm: `"author": { "name": "Nilton" }`.
 
+O aviso `ICON_MISSING`, que aparece para cada mod, vem das verificações do diretório de plugins (capítulo 2, Passo 5) e não muda o resultado.
+
 ## Passo 3: testar a instalação antes de publicar
 
 Um marketplace também pode ser uma pasta local. Assim você vê exatamente o que outra pessoa vai ver:
@@ -95,14 +97,17 @@ claude plugin marketplace remove mods-tutorial
 
 ## Passo 4: o que não deve ir para o repositório
 
-Quando um mod é carregado, o Claude Code cria `mods/<nome>/.claude-plugin/types/` com os tipos da API para o editor. Essa pasta já vem com um `.gitignore` próprio, então o git a ignora.
+Quando um mod é carregado a partir da pasta dele (com `--plugin-dir`, capítulos 2 e 3), o Claude Code cria `mods/<nome>/.claude-plugin/types/` com os tipos da API para o editor. Esses tipos mudam a cada versão do Claude Code e não fazem parte do mod. Um mod instalado de um marketplace não ganha essa pasta.
 
-Na raiz, um `.gitignore` simples basta:
+Na raiz, um `.gitignore` simples basta, com uma linha para essa pasta:
 
 ```
 .DS_Store
 *.log
 node_modules/
+
+# Tipos que o Claude Code gera ao carregar um mod a partir desta pasta
+mods/*/.claude-plugin/types/
 ```
 
 Antes do primeiro commit, confira se nenhum arquivo tem chaves, tokens ou dados de outra pessoa. Depois que o repositório for público, qualquer pessoa lê tudo o que estiver nele, inclusive o histórico.
