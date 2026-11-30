@@ -25,7 +25,7 @@ mkdir -p mods/status-sessao/.claude-plugin mods/status-sessao/hooks mods/status-
 ```json
 {
   "name": "status-sessao",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "author": { "name": "Nilton" },
   "license": "MIT",
   "description": "Mostra na linha de dicas abaixo do prompt o uso da sessão (limite de 5h), o uso semanal, o uso da janela de contexto, o custo da tarefa desde o /clear e o cache-hit com os tokens gravados no cache.",
@@ -111,7 +111,10 @@ const indicadorContexto = (ctx: SessionContextUsage) =>
     : `contexto ${curto(ctx.tokens)}/${curto(ctx.window)} (${ctx.percent ?? 0}%)`
 
 const indicadorTarefa = (custo: number | null, inicio: number) =>
-  custo === null ? 'tarefa --' : `tarefa ~$${(custo < inicio ? custo : custo - inicio).toFixed(2)}`
+  custo === null ? 'tarefa --' : `tarefa ~$${Math.max(0, custo - inicio).toFixed(2)}`
+
+const inicioDaTarefa = (custoAgora: number | null, custoNoClear: number) =>
+  custoAgora !== null && custoAgora < custoNoClear ? 0 : custoNoClear
 
 const indicadorCache = (pct: number | null, gravado: number | null) =>
   pct === null ? 'cache-hit --' : `cache-hit ${pct.toFixed(1)}%${gravado ? ` (+${curto(gravado)})` : ''}`
@@ -125,7 +128,8 @@ const taxaCache = (u: TurnUsage) => {
 São funções comuns, sem nada do Claude Code. Separar o texto assim deixa os hooks curtos.
 
 - **`indicadorJanela`** serve para as duas janelas de uso: recebe a lista, o `kind` que procura e o rótulo que aparece na tela. `indicadorJanela(limites, 'five_hour', 'sessão')` dá `sessão 23%`, e `indicadorJanela(limites, 'seven_day', 'semana')` dá `semana 9%`.
-- **`indicadorTarefa`** subtrai do custo total o custo no último `/clear`. Se o total ficou *menor* que esse início, o Claude Code zerou o total no `/clear`, e o total já é o custo da tarefa.
+- **`indicadorTarefa`** subtrai do custo total o início da tarefa. O `Math.max(0, ...)` impede um valor negativo.
+- **`inicioDaTarefa`** decide onde a tarefa começa, uma vez só, logo depois do `/clear`. Se o total lido nessa hora é *menor* que o total do fim da tarefa anterior, o Claude Code zerou o total no `/clear`, e a tarefa começa do zero. Senão, ela começa no total do fim da anterior. Até a 0.5.2 essa comparação ficava em `indicadorTarefa` e era refeita a cada desenho. Com o total zerado, ela dava certo só até a tarefa nova passar do custo da anterior: daí em diante a conta voltava a subtrair o início antigo.
 - **`indicadorCache`** acrescenta `(+Nk)` só quando o turno gravou alguma coisa: `0` é falso em JavaScript, então `gravado ? ... : ''` some com os parênteses tanto para `0` quanto para `null`.
 - **`taxaCache`** é a parte lida do cache dividida pela entrada inteira do turno, com uma casa decimal: multiplicar por 1000, arredondar e dividir por 10 transforma 0.99612 em 99.6. `toFixed(1)` mostra a casa decimal mesmo quando ela é zero (`100.0%`).
 
@@ -158,8 +162,10 @@ As duas devolvem uma `Promise`: o hook que as chama precisa ser `async` e usar `
 // Lê os números atuais e guarda: usado no início da sessão e depois de um /clear.
 async function guardarAgora($: EngineInterface) {
   const usage = await $.session.usage()
+  const usd = usage.cost?.usd ?? null
   await update($, texto, () => montar(usage.rateLimits, usage.context))
-  await update($, custo, () => usage.cost?.usd ?? null)
+  await update($, custo, () => usd)
+  return usd
 }
 
 // O $.state é da conversa: o /clear começa outra e os valores voltam ao inicial.
@@ -174,8 +180,8 @@ export const register: Register = on => {
 
   on('classic.SessionStart', async ($, e, next) => {
     if (e.source === 'clear') {
-      await update($, custoInicio, () => inicioDaProxima)
-      await guardarAgora($)
+      const usd = await guardarAgora($)
+      await update($, custoInicio, () => inicioDaTarefa(usd, inicioDaProxima))
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -249,6 +255,22 @@ O `validate` deve listar:
 `read` e `update` aparecem como `$.state.get` e `$.state.set`, que são as chamadas que eles fazem por baixo.
 
 Na sessão aberta, mande qualquer mensagem. Quando a resposta terminar, os números são atualizados. Depois digite `/clear`: os indicadores continuam na linha, `tarefa` volta para `~$0.00` e `cache-hit` para `--`.
+
+### Os testes
+
+`tests/indicadores.test.tsx` faz o papel do motor: responde `$.session.usage()`, desenha a linha de dicas com o `tail` que o mod montou e dispara os eventos (`$.session.measure`, `$.turn.complete`, `$.session.end` e `$.classic.SessionStart`). Dois testes simulam o `/clear`, um com o total mantido e outro com o total zerado:
+
+```bash
+claude plugin test mods/status-sessao
+```
+
+```
+tests/indicadores.test.tsx:
+(pass) mostra os cinco indicadores no fim da linha de dicas
+(pass) o custo da tarefa recomeça no /clear quando o motor não zera o total
+(pass) o custo da tarefa continua certo quando o motor zera o total no /clear
+(pass) números perto de um milhão viram "M", não "1000k"
+```
 
 ## Para experimentar
 

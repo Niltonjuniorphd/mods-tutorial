@@ -3,11 +3,12 @@ import type { EngineInterface, Register, SessionContextUsage, SessionRateLimit, 
 
 // Formata um número de tokens de forma curta: 1234 -> "1.2k", 200000 -> "200k", 1000000 -> "1M".
 // O "+" na frente tira o ".0" que sobra de toFixed: "1.0" -> 1 -> "1M".
+// Os limites ficam onde o arredondamento muda de unidade: 999_950 vira "1M", não "1000k".
 const curto = (n: number) =>
-  n >= 1_000_000
+  n >= 999_500
     ? `${+(n / 1_000_000).toFixed(1)}M`
     : n >= 1000
-      ? `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k`
+      ? `${(n / 1000).toFixed(n >= 99_950 ? 0 : 1)}k`
       : `${n}`
 
 // Indicadores 1 e 2: quanto de uma janela de uso já foi gasto.
@@ -24,10 +25,17 @@ const indicadorContexto = (ctx: SessionContextUsage) =>
     : `contexto ${curto(ctx.tokens)}/${curto(ctx.window)} (${ctx.percent ?? 0}%)`
 
 // Indicador 4: quanto a tarefa atual custou desde o último /clear (uma estimativa, por isso o "~").
-// Se o Claude Code zerou o total no /clear, ele fica menor que o início guardado:
-// nesse caso o total já é o custo da tarefa.
+// O início é decidido uma vez, logo depois do /clear (inicioDaTarefa); aqui basta subtrair.
 const indicadorTarefa = (custo: number | null, inicio: number) =>
-  custo === null ? 'tarefa --' : `tarefa ~$${(custo < inicio ? custo : custo - inicio).toFixed(2)}`
+  custo === null ? 'tarefa --' : `tarefa ~$${Math.max(0, custo - inicio).toFixed(2)}`
+
+// Onde a tarefa nova começa, decidido logo depois do /clear.
+// Se o Claude Code zerou o total no /clear, o total lido agora é menor que o do fim da tarefa anterior:
+// a tarefa nova começa do zero. Senão, começa no total do fim da anterior.
+// Decidir uma vez evita o erro de comparar o total com o início a cada desenho:
+// quando o total zerado passasse do início antigo, a conta voltaria a subtraí-lo.
+const inicioDaTarefa = (custoAgora: number | null, custoNoClear: number) =>
+  custoAgora !== null && custoAgora < custoNoClear ? 0 : custoNoClear
 
 // Indicador 5: quanto da entrada do último turno veio do cache (lido com desconto),
 // e entre parênteses quantos tokens o turno gravou no cache, se gravou algum.
@@ -50,11 +58,13 @@ const gravado = atom({ plugin: 'status-sessao', key: 'gravado' } as const, null)
 const montar = (limites: SessionRateLimit[], ctx: SessionContextUsage) =>
   `${indicadorJanela(limites, 'five_hour', 'sessão')} | ${indicadorJanela(limites, 'seven_day', 'semana')} | ${indicadorContexto(ctx)}`
 
-// Lê os números atuais e guarda: usado no início da sessão e depois de um /clear.
+// Lê os números atuais, guarda e devolve o custo: usado no início da sessão e depois de um /clear.
 async function guardarAgora($: EngineInterface) {
   const usage = await $.session.usage()
+  const usd = usage.cost?.usd ?? null
   await update($, texto, () => montar(usage.rateLimits, usage.context))
-  await update($, custo, () => usage.cost?.usd ?? null)
+  await update($, custo, () => usd)
+  return usd
 }
 
 // O $.state é da conversa: o /clear começa outra e os valores voltam ao inicial.
@@ -71,8 +81,8 @@ export const register: Register = on => {
   // Depois de um /clear não vem session.start: vem o SessionStart dos hooks clássicos, com source 'clear'.
   on('classic.SessionStart', async ($, e, next) => {
     if (e.source === 'clear') {
-      await update($, custoInicio, () => inicioDaProxima)
-      await guardarAgora($)
+      const usd = await guardarAgora($)
+      await update($, custoInicio, () => inicioDaTarefa(usd, inicioDaProxima))
     }
     return next(e)
   }).catch(($, e, next) => next(e)) // se o hook falhar, a conversa nova começa mesmo assim

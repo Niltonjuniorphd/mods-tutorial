@@ -1,3 +1,6 @@
 .DS_Store
 *.log
 node_modules/
+
+# Tipos que o Claude Code gera ao carregar um mod a partir desta pasta
+mods/*/.claude-plugin/types/

@@ -21,30 +21,38 @@ type InfoGit = { ignorados: Set<string>; estados: Map<string, Git> }
 // Roda o git só para ler, sem efeitos fora do esperado:
 // - core.fsmonitor=false: um .git/config pode mandar o git rodar um programa a cada status;
 // - GIT_OPTIONAL_LOCKS=0: o status não grava o .git/index, então não briga com um git da pessoa;
-// - timeoutMs: o hook tem 10 s para terminar, os dois comandos juntos ficam abaixo disso.
-const rodarGit = ($: EngineInterface, pasta: string, args: string[]) =>
-  $.process.run(['git', '-c', 'core.fsmonitor=false', ...args], {
-    cwd: pasta,
-    env: { GIT_OPTIONAL_LOCKS: '0' },
-    timeoutMs: 4000,
-  })
+// - timeoutMs: um git lento (repositório enorme, ou em /mnt/c no WSL) não segura o painel por 30 s.
+// O $.process.run rejeita quando o git não inicia (fora do PATH) ou passa do tempo:
+// nesses casos devolve undefined, e a árvore aparece sem as cores do git.
+async function rodarGit($: EngineInterface, pasta: string, args: string[]) {
+  try {
+    const saida = await $.process.run(['git', '-c', 'core.fsmonitor=false', ...args], {
+      cwd: pasta,
+      env: { GIT_OPTIONAL_LOCKS: '0' },
+      timeoutMs: 4000,
+    })
+    return saida.exitCode === 0 ? saida.stdout : undefined
+  } catch {
+    return undefined
+  }
+}
 
 // Pergunta ao git, numa chamada só, o que está ignorado, modificado ou novo.
-// O próprio git lê todos os .gitignore. Fora de um repositório, devolve undefined.
+// O próprio git lê todos os .gitignore. Fora de um repositório, ou se o git falhar, devolve undefined.
 async function lerGit($: EngineInterface, pasta: string): Promise<InfoGit | undefined> {
   // Onde a pasta da sessão fica dentro do repositório: '' na raiz, 'mods/' numa subpasta.
   const topo = await rodarGit($, pasta, ['rev-parse', '--show-prefix'])
-  if (topo.exitCode !== 0) return undefined
-  const prefixoGit = topo.stdout.trim()
+  if (topo === undefined) return undefined
+  const prefixoGit = topo.trim()
 
   // O "-- ." limita a resposta à pasta da sessão; os caminhos continuam relativos à raiz do repositório.
   const status = await rodarGit($, pasta, ['status', '--porcelain', '-z', '--ignored', '--', '.'])
-  if (status.exitCode !== 0) return undefined
+  if (status === undefined) return undefined
 
   const ignorados = new Set<string>()
   const estados = new Map<string, Git>()
   // Com -z, cada item é "XY caminho" seguido de \0.
-  const itens = status.stdout.split('\0')
+  const itens = status.split('\0')
   for (let i = 0; i < itens.length; i++) {
     const item = itens[i]
     if (!item) continue

@@ -71,7 +71,7 @@ O `tsconfig.json` (uma linha, `"extends": "./.claude-plugin/types/tsconfig.json"
 ```json
 {
   "name": "arvore-arquivos",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "author": { "name": "Nilton" },
   "license": "MIT",
   "description": "Um botão azul abaixo do prompt abre um painel à direita com a árvore de arquivos do projeto: pastas que abrem e fecham, cores do git e arquivos que se citam no prompt.",
@@ -151,18 +151,24 @@ Um átomo é o endereço de um valor (`plugin` + `key`, as mesmas chaves do cont
 Para respeitar o `.gitignore`, o mod não lê o arquivo. Ler o `.gitignore` direito daria trabalho: há um em cada pasta, as regras têm `*`, `**` e `!`, e ainda existe o `.git/info/exclude` e o ignore global. Em vez disso, o mod pergunta ao próprio git, que já faz tudo isso. Com uma única chamada, ele descobre o que está ignorado, o que foi modificado e o que é novo:
 
 ```ts
-const rodarGit = ($, pasta, args) =>
-  $.process.run(['git', '-c', 'core.fsmonitor=false', ...args], {
-    cwd: pasta,
-    env: { GIT_OPTIONAL_LOCKS: '0' },
-    timeoutMs: 4000,
-  })
+async function rodarGit($, pasta, args) {
+  try {
+    const saida = await $.process.run(['git', '-c', 'core.fsmonitor=false', ...args], {
+      cwd: pasta,
+      env: { GIT_OPTIONAL_LOCKS: '0' },
+      timeoutMs: 4000,
+    })
+    return saida.exitCode === 0 ? saida.stdout : undefined
+  } catch {
+    return undefined
+  }
+}
 
 async function lerGit($, pasta) {
   // Onde a pasta da sessão fica dentro do repositório: '' na raiz, 'mods/' numa subpasta.
   const topo = await rodarGit($, pasta, ['rev-parse', '--show-prefix'])
-  if (topo.exitCode !== 0) return undefined   // não é um repositório git
-  const prefixoGit = topo.stdout.trim()
+  if (topo === undefined) return undefined   // não é um repositório git, ou o git falhou
+  const prefixoGit = topo.trim()
 
   const status = await rodarGit($, pasta, ['status', '--porcelain', '-z', '--ignored', '--', '.'])
   // ...
@@ -170,10 +176,11 @@ async function lerGit($, pasta) {
 ```
 
 - **`$.process.run(argv, { cwd, env, timeoutMs })`** roda um programa e espera ele terminar. A resposta traz `exitCode`, `stdout` e `stderr`. O programa e os argumentos vão numa lista (`argv`), sem shell no meio. Por isso um nome de pasta com espaço não quebra nada.
-- **`rodarGit`** junta três cuidados, porque o mod roda o git sozinho, ao fim de cada turno, sem a pessoa pedir:
+- **`rodarGit`** devolve só o `stdout`, ou `undefined` quando o git não dá uma resposta útil. O `try` existe porque o `$.process.run` não devolve um `exitCode` em dois casos: o programa não inicia (git fora do PATH) e o programa passa do `timeoutMs`. Nesses casos ele *rejeita*. Sem o `try`, o erro subia até o `abrir()`, o `$.ui.open` nunca rodava e o botão não fazia nada. Isso acontece fácil num repositório em `/mnt/c` no WSL, onde o `git status` é lento. Com o `try`, o painel abre sem as cores do git.
+- **`rodarGit`** também junta três cuidados, porque o mod roda o git sozinho, ao fim de cada turno, sem a pessoa pedir:
   - `-c core.fsmonitor=false`: o `.git/config` de um repositório pode apontar `core.fsmonitor` para um programa, e o `git status` rodaria esse programa. Num repositório baixado de um lugar estranho (um `.zip`, por exemplo), isso é um jeito de executar código na sua máquina. Desligar a opção custa nada.
   - `GIT_OPTIONAL_LOCKS=0`: sem ela, o `git status` às vezes regrava o `.git/index` e trava o `index.lock`. Um `git commit` seu (ou do Claude) no mesmo instante falharia com `index.lock: File exists`. Com ela, o status só lê.
-  - `timeoutMs: 4000`: um hook tem 10 segundos para terminar. O padrão do `$.process.run` é 30 s, então um git lento num repositório enorme estouraria o hook. Com 4 s em cada um dos dois comandos, sobra tempo.
+  - `timeoutMs: 4000`: o padrão do `$.process.run` é 30 s. Sem um limite menor, um git lento num repositório enorme deixaria o painel meio minuto sem abrir. Com 4 s, o pior caso são 8 s (dois comandos) e o painel abre sem as cores.
 - **`git rev-parse --show-prefix`** diz onde a pasta da sessão fica dentro do repositório: vazio na raiz, `mods/` se você abriu o Claude Code em `mods/`. Os caminhos do `git status` são relativos à raiz do repositório, e o prefixo é o que falta para ligá-los à pasta da sessão. Se o comando falhar (`exitCode` diferente de 0), a pasta não é um repositório. Nesse caso o mod devolve `undefined` e o painel mostra tudo, menos `.git` e `node_modules`.
 - **`git status --porcelain -z --ignored -- .`** devolve uma linha por item, no formato `XY caminho`, separadas por `\0`:
 
@@ -548,9 +555,10 @@ tests/painel.test.tsx:
 (pass) o git roda sem fsmonitor, sem gravar o índice e com tempo limite
 (pass) numa subpasta do repositório, as cores continuam certas
 (pass) uma pasta que não se pode ler aparece vazia, sem quebrar a árvore
+(pass) se o git não inicia ou passa do tempo, o painel abre sem as cores
 ```
 
-Um evento aceita um `on(...)` só por teste (o segundo falha com `registered twice`). Por isso os três últimos testes não usam `projeto(on)`: cada um registra as próprias respostas falsas, com a que ele quer mudar.
+Um evento aceita um `on(...)` só por teste (o segundo falha com `registered twice`). Por isso os quatro últimos testes não usam `projeto(on)`: cada um registra as próprias respostas falsas, com a que ele quer mudar.
 
 ## Para experimentar
 

@@ -167,3 +167,25 @@ test('uma pasta que não se pode ler aparece vazia, sem quebrar a árvore', asyn
   await ui.unmount()
   await botao.unmount()
 })
+
+test('se o git não inicia ou passa do tempo, o painel abre sem as cores', async ($, on) => {
+  on('session.cwd', () => ({ value: '/projeto' }))
+  on('fs.list', (_, e) => ({ value: DISCO[e.path] ?? [] }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  // O $.process.run rejeita: git fora do PATH, ou um status que passa dos 4 s.
+  on('process.run', () => {
+    throw new Error('timed out after 4000 ms')
+  })
+  const botao = await $.ui.mount(BOTAO)
+  await botao.press({ key: 'alternar' })
+  expect((await botao.find({ key: 'alternar' }))?.text).toBe(' ✕ arquivos ')
+
+  const ui = await $.ui.mount(PAINEL)
+  // Sem o git, nada fica escondido nem colorido: dist/ e .env aparecem, src/ sem o "•".
+  expect((await ui.find({ key: 'pasta:src' }))?.text).toBe('▸ src/')
+  expect(await ui.find({ key: 'pasta:dist' })).toBeDefined()
+  expect(await ui.find({ key: 'arquivo:.env' })).toBeDefined()
+
+  await ui.unmount()
+  await botao.unmount()
+})
