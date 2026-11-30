@@ -8,6 +8,9 @@ const TITULO = 'Arquivos'
 // Sempre escondidas, mesmo fora de um repositório git.
 const IGNORAR = new Set(['.git', 'node_modules'])
 const COR: Record<Git, string> = { modificado: 'yellow', novo: 'green', 'mudou-dentro': 'yellow' }
+// Fora da tela cheia (CLAUDE_CODE_NO_FLICKER=0, tmux), o terminal não entrega cliques ao Claude Code:
+// os botões só respondem pelo teclado, e o painel abre acima do prompt em vez de ao lado.
+const DICA_TELA_CHEIA = 'Para o painel ao lado e cliques do mouse, inicie o Claude Code com CLAUDE_CODE_NO_FLICKER=1.'
 
 // Valores guardados em $.state: quem desenha lê com read(), quem muda usa update().
 const estaAberto = atom({ plugin: 'arvore-arquivos', key: 'estaAberto' } as const, false)
@@ -162,20 +165,35 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('command.run', { command: 'arvore' }, async $ => {
+  on('command.run', { command: 'arvore' }, async ($, e) => {
     if (await read($, estaAberto)) {
       await fechar($)
       return { text: 'Painel de arquivos fechado.' }
     }
     await abrir($)
-    return { text: 'Painel de arquivos aberto.' }
+    // presentation ausente (uma chamada sem terminal): trata como tela cheia, sem a dica.
+    if (e.presentation?.isFullscreen !== false) return { text: 'Painel de arquivos aberto.' }
+    // Sem cliques: explica como usar o painel pelo teclado e como ter a tela cheia.
+    return { text: `Painel de arquivos aberto acima do prompt. Use ctrl+x tab para entrar nele, Tab para andar e Enter para abrir uma pasta ou citar um arquivo. ${DICA_TELA_CHEIA}` }
   })
 
   // 2. O botão: uma etiqueta azul à direita, na linha abaixo do prompt.
   //    Esse lugar (SessionMode) é onde o Claude Code escreve os modos, como "focus".
+  //    Fora da tela cheia o clique não chega: no lugar do botão vai uma dica com o comando.
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const aberto = await read($, estaAberto)
+
+    if (e.viewport?.isFullscreen === false) {
+      return (
+        <Box gap={1}>
+          {await next(e)}
+          <Text dimColor>
+            {aberto ? 'arquivos: ctrl+x tab' : 'arquivos: /arvore'}
+          </Text>
+        </Box>
+      )
+    }
 
     return (
       <Box gap={1}>
@@ -219,6 +237,9 @@ export const register: Register = on => {
         ))}
         <Box marginTop={1} flexDirection="column">
           <Text dimColor>pasta: abre/fecha · arquivo: cita no prompt</Text>
+          {e.viewport?.isFullscreen === false && (
+            <Text dimColor>sem mouse: ctrl+x tab entra · Tab anda · Enter escolhe · Esc sai</Text>
+          )}
           <Text dimColor>
             <Text color="yellow">modificado</Text> · <Text color="green">novo</Text>
           </Text>

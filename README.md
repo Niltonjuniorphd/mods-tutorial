@@ -47,6 +47,8 @@ Digite no prompt de uma sessão do Claude Code no terminal:
 
 Responda `y` para adicionar o marketplace e aperte Enter para o escopo **user**. Num shell, use `claude plugin install <mod> --marketplace Niltonjuniorphd/mods-tutorial`.
 
+> **Botão que não reage ao clique?** O botão do `arvore-arquivos` e os cliques no painel precisam do layout de tela cheia do Claude Code. No layout normal (`CLAUDE_CODE_NO_FLICKER=0`, ou dentro do tmux), o terminal não entrega os cliques: o mod mostra `arquivos: /arvore` no lugar do botão, e o painel é usado pelo teclado (`ctrl+x tab`, `Tab`, `Enter`, `Esc`). Para ter os cliques, ponha `export CLAUDE_CODE_NO_FLICKER=1` no `~/.bashrc` e abra o Claude Code num terminal novo.
+
 ## Os indicadores do `status-sessao`
 
 O `status-sessao` acrescenta cinco indicadores no fim da linha de dicas abaixo do prompt:

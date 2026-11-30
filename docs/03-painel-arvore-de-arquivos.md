@@ -31,6 +31,8 @@ O comando `/arvore` também abre e fecha o painel.
 
 > O painel fica ao lado da conversa quando o terminal tem pelo menos 110 colunas (no modo tela cheia). Em um terminal mais estreito, ele aparece acima do prompt.
 
+> **Fora da tela cheia não há clique.** Com `CLAUDE_CODE_NO_FLICKER=0` (ou dentro do tmux, por padrão), o Claude Code desenha no layout normal do terminal: o terminal não lhe entrega os cliques do mouse, e o painel abre acima do prompt. O mod percebe isso e troca o botão pela dica `arquivos: /arvore`. O painel passa a ser usado pelo teclado: `ctrl+x tab` entra nele, `Tab` anda entre as pastas e os arquivos, `Enter` escolhe e `Esc` volta ao prompt. Para ter o painel ao lado e os cliques, inicie o Claude Code com `CLAUDE_CODE_NO_FLICKER=1` (por exemplo, com `export CLAUDE_CODE_NO_FLICKER=1` no `~/.bashrc`). No WSL, esse era o motivo de o botão "não funcionar".
+
 ## O que há de novo em relação ao capítulo 2
 
 | Novidade | Para quê |
@@ -71,7 +73,7 @@ O `tsconfig.json` (uma linha, `"extends": "./.claude-plugin/types/tsconfig.json"
 ```json
 {
   "name": "arvore-arquivos",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "author": { "name": "Nilton" },
   "license": "MIT",
   "description": "Um botão azul abaixo do prompt abre um painel à direita com a árvore de arquivos do projeto: pastas que abrem e fecham, cores do git e arquivos que se citam no prompt.",
@@ -307,6 +309,17 @@ on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
   const { Box, Button, Text } = $.ui.resolve(e)
   const aberto = await read($, estaAberto)
 
+  if (e.viewport?.isFullscreen === false) {
+    return (
+      <Box gap={1}>
+        {await next(e)}
+        <Text dimColor>
+          {aberto ? 'arquivos: ctrl+x tab' : 'arquivos: /arvore'}
+        </Text>
+      </Box>
+    )
+  }
+
   return (
     <Box gap={1}>
       {await next(e)}
@@ -337,6 +350,7 @@ Se você tentar pôr um `Button` num lugar que não aceita, o Claude Code pula o
 - **`key="alternar"`** é o endereço do botão. O teste do passo 6 usa esse endereço para apertá-lo.
 - Os elementos (`Box`, `Button`, `Text`) **não são globais**. Eles vêm de `$.ui.resolve(e)`, porque cada superfície (terminal, desktop, ...) tem os seus.
 - Clique na etiqueta para abrir ou fechar o painel.
+- **`e.viewport?.isFullscreen`** diz em qual layout o terminal está. Com `false` (o layout normal, sem cliques), um botão não reagiria a nada, então o hook desenha no lugar uma dica em cinza: `arquivos: /arvore` com o painel fechado, `arquivos: ctrl+x tab` com ele aberto. O `?.` e a comparação com `false` mantêm o botão quando o Claude Code não informa o layout.
 
 ### 5f. O painel
 
@@ -366,6 +380,7 @@ Se você tentar pôr um `Button` num lugar que não aceita, o Claude Code pula o
 - Um `Button` aceita como filhos só texto e `<Text>`. Por isso o `•` é um segundo `<Text>`, e não um `<Box>`.
 - `COR` traduz o estado do git numa cor: `{ modificado: 'yellow', novo: 'green', 'mudou-dentro': 'yellow' }`.
 - O botão `Atualizar` tem `hotkey="r"`: com o painel em foco, a tecla `r` aperta o botão.
+- Fora da tela cheia (`e.viewport?.isFullscreen === false`), o rodapé do painel ganha a linha `sem mouse: ctrl+x tab entra · Tab anda · Enter escolhe · Esc sai`. Com o painel em foco, `Enter` aperta o botão onde está o foco, como um clique.
 
 ### 5g. Manter tudo em dia
 
@@ -421,14 +436,17 @@ on('session.start', async ($, e, next) => {
   return next(e)
 })
 
-on('command.run', { command: 'arvore' }, async $ => {
+on('command.run', { command: 'arvore' }, async ($, e) => {
   if (await read($, estaAberto)) { await fechar($); return { text: 'Painel de arquivos fechado.' } }
   await abrir($)
-  return { text: 'Painel de arquivos aberto.' }
+  if (e.presentation?.isFullscreen !== false) return { text: 'Painel de arquivos aberto.' }
+  return { text: `Painel de arquivos aberto acima do prompt. Use ctrl+x tab para entrar nele, ... ${DICA_TELA_CHEIA}` }
 })
 ```
 
 O comando é registrado no `session.start` e respondido pelo hook `command.run`. O `text` devolvido aparece na conversa.
+
+`e.presentation` diz onde a resposta do comando vai aparecer: `isFullscreen` é o mesmo fato que o `e.viewport.isFullscreen` dos desenhos. Fora da tela cheia, a resposta ensina a usar o painel pelo teclado e termina com `DICA_TELA_CHEIA`: *Para o painel ao lado e cliques do mouse, inicie o Claude Code com CLAUDE_CODE_NO_FLICKER=1.*
 
 O `session.start` também roda a cada recarga do mod. Uma recarga pode tirar o painel da tela sem passar pelo hook `ui.close`, e o `$.state` sobrevive a ela: `estaAberto` ficaria `true` com o painel fechado, o botão mostraria `✕` e o fim de cada turno releria o disco à toa. `$.ui.panes()` lista os painéis do mod que existem agora; se o `arvore` não está entre eles, o hook acerta `estaAberto`.
 
@@ -546,6 +564,7 @@ claude plugin test mods/arvore-arquivos
 tests/botao.test.tsx:
 (pass) o botão abre e fecha o painel
 (pass) os modos do Claude Code continuam aparecendo
+(pass) fora da tela cheia, no lugar do botão aparece a dica do /arvore
 
 tests/painel.test.tsx:
 (pass) esconde o que o .gitignore ignora e marca a pasta com mudanças
@@ -556,9 +575,12 @@ tests/painel.test.tsx:
 (pass) numa subpasta do repositório, as cores continuam certas
 (pass) uma pasta que não se pode ler aparece vazia, sem quebrar a árvore
 (pass) se o git não inicia ou passa do tempo, o painel abre sem as cores
+(pass) fora da tela cheia, o painel ensina a navegar pelo teclado
 ```
 
-Um evento aceita um `on(...)` só por teste (o segundo falha com `registered twice`). Por isso os quatro últimos testes não usam `projeto(on)`: cada um registra as próprias respostas falsas, com a que ele quer mudar.
+Para simular o layout, `$.ui.mount` aceita `viewport: { columns, rows, isFullscreen }`, o mesmo `e.viewport` que o hook lê.
+
+Um evento aceita um `on(...)` só por teste (o segundo falha com `registered twice`). Por isso os testes que mudam uma resposta (git, disco ou pasta da sessão) não usam `projeto(on)`: cada um registra as próprias respostas falsas, com a que ele quer mudar.
 
 ## Para experimentar
 

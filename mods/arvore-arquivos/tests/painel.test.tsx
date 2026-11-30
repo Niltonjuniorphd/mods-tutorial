@@ -189,3 +189,19 @@ test('se o git não inicia ou passa do tempo, o painel abre sem as cores', async
   await ui.unmount()
   await botao.unmount()
 })
+
+test('fora da tela cheia, o painel ensina a navegar pelo teclado', async ($, on) => {
+  projeto(on)
+  const botao = await $.ui.mount(BOTAO)
+  await botao.press({ key: 'alternar' })
+
+  const semMouse = /sem mouse: ctrl\+x tab entra/
+  const inline = await $.ui.mount({ ...PAINEL, viewport: { columns: 120, rows: 40, isFullscreen: false } })
+  expect(await inline.find({ type: 'Text', text: semMouse })).toBeDefined()
+  await inline.unmount()
+
+  const dock = await $.ui.mount({ ...PAINEL, viewport: { columns: 160, rows: 40, isFullscreen: true } })
+  expect(await dock.find({ type: 'Text', text: semMouse })).toBeUndefined()
+  await dock.unmount()
+  await botao.unmount()
+})
