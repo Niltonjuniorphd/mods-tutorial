@@ -1,11 +1,20 @@
 # 2. Indicadores de status abaixo do prompt
 
-Neste capítulo você vai construir o mod [`status-sessao`](../mods/status-sessao). Ele acrescenta cinco indicadores numa linha própria, logo abaixo da linha de dicas que o Claude Code já desenha abaixo do prompt (a do `? for shortcuts` e do modo de permissão). Os indicadores são separados entre si por `|`:
+Neste capítulo você vai construir o mod [`status-sessao`](../mods/status-sessao). Ele acrescenta cinco indicadores numa linha própria, logo abaixo da linha de dicas que o Claude Code já desenha abaixo do prompt (a do `? for shortcuts` e do modo de permissão). Os indicadores são separados entre si por `|`, com o nome em azul e o valor colorido como um semáforo:
 
 ```
 ? for shortcuts
 sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache-hit 99.6% (+150)
 ```
+
+| Indicador | Verde (ok) | Amarelo (atenção) | Vermelho (ruim) |
+|-----------|------------|-------------------|-----------------|
+| sessão, semana | menos de 50% | de 50% a 79% | 80% ou mais |
+| contexto | menos de 60% | de 60% a 79% | 80% ou mais |
+| tarefa | até o custo médio das tarefas anteriores | até o dobro da média | mais que o dobro |
+| cache-hit | 80% ou mais | de 50% a 79,9% | menos de 50% |
+
+Um valor `--` fica sem cor, e a `tarefa` também, enquanto não há tarefas anteriores para comparar.
 
 Numa linha própria, os indicadores não são empurrados nem cortados quando a linha de dicas cresce (`esc to interrupt`, o modo de permissão, as pílulas de tarefas em segundo plano).
 
@@ -52,7 +61,7 @@ O `tsconfig.json` tem uma linha só, `{ "extends": "./.claude-plugin/types/tscon
 ```json
 {
   "name": "status-sessao",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "author": { "name": "Nilton" },
   "license": "MIT",
   "description": "Mostra numa linha abaixo da linha de dicas do prompt o uso da sessão (limite de 5h), o uso semanal, o uso da janela de contexto, o custo da tarefa desde o /clear e o cache-hit; avisa quando o contexto enche ou o cache expira; /relatorio abre um painel com a composição do contexto e o histórico de custo das tarefas.",
@@ -93,17 +102,23 @@ export type Tarefa = {
   agentes: number       // subagentes iniciados
 }
 
+// Um indicador da linha: o nome (azul), o valor (na cor do nível) e uma nota opcional (apagada).
+// O nível é o semáforo: 'ok' verde, 'atencao' amarelo, 'ruim' vermelho; null deixa o valor sem cor.
+export type Nivel = 'ok' | 'atencao' | 'ruim' | null
+export type Indicador = { nome: string; valor: string; nivel: Nivel; nota?: string }
+
 // Uma linha da composição do contexto: "Messages 31.2k", "MCP tools 12.4k"...
 export type Parte = { nome: string; tokens: number }
 
 declare module 'claude-code' {
   interface PluginState {
     'status-sessao': {
-      texto: string // "sessão 23% | semana 9% | contexto 41.2k/200k (21%)", ou '' antes dos números
+      medidas: Indicador[] // sessão, semana e contexto; [] antes dos números
       custo: number | null // custo total da sessão em US$ (estimativa), ou null antes do primeiro número
       custoInicio: number // o custo total no último /clear: onde a tarefa atual começou
       cache: number | null // % da entrada do último turno lida do cache (99.6), ou null antes do primeiro turno
       gravado: number | null // tokens que o último turno gravou no cache, ou null antes do primeiro turno
+      mediaTarefas: number | null // custo médio das tarefas do histórico (US$), ou null sem histórico
 
       // A tarefa atual, somada turno a turno (o /clear zera tudo).
       inicioEm: number // ms desde 1970; 0 antes do primeiro número
@@ -123,7 +138,9 @@ declare module 'claude-code' {
 }
 ```
 
-O `validate` confere cada chave de `$.state` que o código usa contra esse contrato. Os cinco primeiros valores servem aos indicadores (Passo 4); os outros, ao Passo 5. O arquivo só pode declarar tipos, e `Tarefa` e `Parte` são importados pelo código com `import type { Parte, Tarefa } from '../types'`.
+O `validate` confere cada chave de `$.state` que o código usa contra esse contrato. Os seis primeiros valores servem aos indicadores (Passo 4); os outros, ao Passo 5. O arquivo só pode declarar tipos, e `Indicador`, `Nivel`, `Tarefa` e `Parte` são importados pelo código com `import type { Indicador, Nivel, Parte, Tarefa } from '../types'`.
+
+`medidas` guarda os três primeiros indicadores já prontos, cada um como um `Indicador`: o nome, o valor em texto e o `nivel` do semáforo. Até a 0.6.1 o mod guardava aqui uma string pronta (`texto`), mas uma string não diz que pedaço é o nome e que pedaço é o valor, e cada pedaço agora tem a sua cor.
 
 ## Passo 4: o código
 
@@ -157,7 +174,7 @@ O cache vem de outro lugar: o evento `turn.complete`, no fim de cada turno, traz
 
 Esses números somam todas as requisições do turno: um turno com chamadas de ferramenta faz várias, e o `e.usage` traz o total delas. O que fica de fora é o que acontece fora de um turno. Se o Claude Code faz alguma requisição entre um turno e outro, a gravação dela não aparece no `(+Nk)` de nenhum turno. Por isso o turno seguinte pode mostrar `cache-hit 100.0% (+9)` mesmo que a conversa tenha crescido mais de mil tokens: o trecho novo já estava no cache quando o turno começou. O custo de `tarefa` também pode não incluí-las: `$.session.usage()` soma as respostas da sessão, as chamadas de `$.model` dos mods e as do classificador do auto mode, mas deixa de fora as outras consultas laterais do engine.
 
-### 4b. Funções que montam o texto
+### 4b. Funções que montam os indicadores
 
 ```ts
 const curto = (n: number) =>
@@ -167,36 +184,65 @@ const curto = (n: number) =>
       ? `${(n / 1000).toFixed(n >= 99_950 ? 0 : 1)}k`
       : `${n}`
 
-const indicadorJanela = (limites: SessionRateLimit[], kind: string, rotulo: string) => {
+const LIMITES_JANELA = [50, 80] as const // % de uso das janelas de 5h e de 7 dias: amarelo, vermelho
+const LIMITES_CONTEXTO = [60, 80] as const
+const CACHE_BOM = 80 // % de cache-hit de um turno normal
+const CACHE_RUIM = 50 // abaixo disto, depois de um turno bom, o cache expirou
+const COR = { ok: 'success', atencao: 'warning', ruim: 'error' } as const
+
+const nivelAlto = (v: number, atencao: number, ruim: number): Nivel => (v >= ruim ? 'ruim' : v >= atencao ? 'atencao' : 'ok')
+const nivelBaixo = (v: number, atencao: number, ruim: number): Nivel => (v < ruim ? 'ruim' : v < atencao ? 'atencao' : 'ok')
+
+const indicadorJanela = (limites: SessionRateLimit[], kind: string, nome: string): Indicador => {
   const janela = limites.find(l => l.kind === kind)
-  return janela ? `${rotulo} ${janela.percentUsed}%` : `${rotulo} --`
+  return janela
+    ? { nome, valor: `${janela.percentUsed}%`, nivel: nivelAlto(janela.percentUsed, ...LIMITES_JANELA) }
+    : { nome, valor: '--', nivel: null }
 }
 
-const indicadorContexto = (ctx: SessionContextUsage) =>
+const indicadorContexto = (ctx: SessionContextUsage): Indicador =>
   ctx.tokens === undefined
-    ? `contexto --/${curto(ctx.window)}`
-    : `contexto ${curto(ctx.tokens)}/${curto(ctx.window)} (${ctx.percent ?? 0}%)`
+    ? { nome: 'contexto', valor: `--/${curto(ctx.window)}`, nivel: null }
+    : {
+        nome: 'contexto',
+        valor: `${curto(ctx.tokens)}/${curto(ctx.window)} (${ctx.percent ?? 0}%)`,
+        nivel: nivelAlto(ctx.percent ?? 0, ...LIMITES_CONTEXTO),
+      }
 
-const indicadorTarefa = (custo: number | null, inicio: number) =>
-  custo === null ? 'tarefa --' : `tarefa ~$${Math.max(0, custo - inicio).toFixed(2)}`
+const indicadorTarefa = (custo: number | null, inicio: number, media: number | null): Indicador => {
+  if (custo === null) return { nome: 'tarefa', valor: '--', nivel: null }
+  const gasto = Math.max(0, custo - inicio)
+  const nivel: Nivel = !media ? null : gasto > 2 * media ? 'ruim' : gasto > media ? 'atencao' : 'ok'
+  return { nome: 'tarefa', valor: `~$${gasto.toFixed(2)}`, nivel }
+}
 
 const inicioDaTarefa = (custoAgora: number | null, custoNoClear: number) =>
   custoAgora !== null && custoAgora < custoNoClear ? 0 : custoNoClear
 
-const indicadorCache = (pct: number | null, gravado: number | null) =>
-  pct === null ? 'cache-hit --' : `cache-hit ${pct.toFixed(1)}%${gravado ? ` (+${curto(gravado)})` : ''}`
+const indicadorCache = (pct: number | null, gravado: number | null): Indicador =>
+  pct === null
+    ? { nome: 'cache-hit', valor: '--', nivel: null }
+    : {
+        nome: 'cache-hit',
+        valor: `${pct.toFixed(1)}%`,
+        nivel: nivelBaixo(pct, CACHE_BOM, CACHE_RUIM),
+        nota: gravado ? ` (+${curto(gravado)})` : undefined,
+      }
 
 const porcento = (lido: number, total: number) => (total === 0 ? null : Math.round((lido / total) * 1000) / 10)
 const entradaDoTurno = (u: TurnUsage) => u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
 ```
 
-São funções comuns, sem nada do Claude Code. Separar o texto assim deixa os hooks curtos.
+São funções comuns, sem nada do Claude Code. Cada indicador vira um objeto `{ nome, valor, nivel, nota }`, e o hook que desenha só precisa dar uma cor a cada campo.
 
 - **`curto`** escreve um número de tokens de forma curta: `150` fica `150`, `41234` fica `41.2k`, `200000` fica `200k` e `1000000` fica `1M`. Acima de 100 mil, o `k` vai sem casa decimal. Os limites `99_950` e `999_500` ficam onde o arredondamento muda de unidade: sem eles, `999_950` viraria `1000k` em vez de `1M`. O `+` na frente de `toFixed(1)` tira o `.0` que sobraria (`"1.0"` vira `1`, e o texto fica `1M`).
-- **`indicadorJanela`** serve para as duas janelas de uso: recebe a lista, o `kind` que procura e o rótulo que aparece na tela. `indicadorJanela(limites, 'five_hour', 'sessão')` dá `sessão 23%`, e `indicadorJanela(limites, 'seven_day', 'semana')` dá `semana 9%`.
-- **`indicadorTarefa`** subtrai do custo total o início da tarefa. O `Math.max(0, ...)` impede um valor negativo.
+- **`LIMITES_JANELA`, `LIMITES_CONTEXTO`, `CACHE_BOM`, `CACHE_RUIM`** são os limites do semáforo. Os do contexto e do cache são os mesmos dos avisos (Passo 5c). O `as const` faz o TypeScript saber que a lista tem exatamente dois números, e então `...LIMITES_JANELA` pode preencher os dois últimos argumentos de `nivelAlto`.
+- **`COR`** traduz o nível para uma cor do tema do Claude Code: `success` (verde), `warning` (amarelo) e `error` (vermelho). Uma chave do tema acompanha o tema escolhido em `/theme`, claro ou escuro. Uma cor bruta como `'green'` também é aceita, mas fica igual em qualquer tema.
+- **`nivelAlto`** e **`nivelBaixo`** são o semáforo. `nivelAlto(85, 50, 80)` dá `'ruim'`: acima do limite de atenção é amarelo, acima do limite ruim é vermelho. `nivelBaixo` é o contrário, para o cache-hit, em que o ruim é o valor baixo.
+- **`indicadorJanela`** serve para as duas janelas de uso: recebe a lista, o `kind` que procura e o nome que aparece na tela. `indicadorJanela(limites, 'five_hour', 'sessão')` dá `{ nome: 'sessão', valor: '23%', nivel: 'ok' }`. Sem a janela na lista, o valor é `--` e o nível é `null`, sem cor.
+- **`indicadorTarefa`** subtrai do custo total o início da tarefa. O `Math.max(0, ...)` impede um valor negativo. A cor compara o gasto com `media`, o custo médio das tarefas do histórico (Passo 5a). Uma tarefa custa diferente de outra conforme o trabalho, então não existe um limite fixo em dólares que sirva para todo mundo: a comparação com o seu próprio histórico diz se esta tarefa está saindo mais cara que o seu normal. Sem histórico, `media` é `null` e `!media` deixa o valor sem cor.
 - **`inicioDaTarefa`** decide onde a tarefa começa, uma vez só, logo depois do `/clear`. Se o total lido nessa hora é *menor* que o total do fim da tarefa anterior, o Claude Code zerou o total no `/clear`, e a tarefa começa do zero. Senão, ela começa no total do fim da anterior. Até a 0.5.2 essa comparação ficava em `indicadorTarefa` e era refeita a cada desenho. Com o total zerado, ela dava certo só até a tarefa nova passar do custo da anterior: daí em diante a conta voltava a subtrair o início antigo.
-- **`indicadorCache`** acrescenta `(+Nk)` só quando o turno gravou alguma coisa: `0` é falso em JavaScript, então `gravado ? ... : ''` some com os parênteses tanto para `0` quanto para `null`.
+- **`indicadorCache`** põe o `(+Nk)` em `nota`, que é desenhada apagada depois do valor, só quando o turno gravou alguma coisa: `0` é falso em JavaScript, então `gravado ? ... : undefined` some com os parênteses tanto para `0` quanto para `null`.
 - **`porcento(lido, total)`** dá a taxa de acerto do cache: a parte lida do cache dividida pela entrada inteira, com uma casa decimal. Multiplicar por 1000, arredondar e dividir por 10 transforma 0.99612 em 99.6. `toFixed(1)` mostra a casa decimal mesmo quando ela é zero (`100.0%`). A mesma função serve para um turno e para a tarefa inteira (Passo 5a).
 - **`entradaDoTurno`** soma os três tipos de entrada de um turno: a sem cache, a lida e a gravada.
 
@@ -205,14 +251,18 @@ São funções comuns, sem nada do Claude Code. Separar o texto assim deixa os h
 ```ts
 import { atom, read, update } from 'claude-code'
 
-const texto = atom({ plugin: 'status-sessao', key: 'texto' } as const, '')
+const medidas = atom({ plugin: 'status-sessao', key: 'medidas' } as const, [])
 const custo = atom({ plugin: 'status-sessao', key: 'custo' } as const, null)
 const custoInicio = atom({ plugin: 'status-sessao', key: 'custoInicio' } as const, 0)
 const cache = atom({ plugin: 'status-sessao', key: 'cache' } as const, null)
 const gravado = atom({ plugin: 'status-sessao', key: 'gravado' } as const, null)
+const mediaTarefas = atom({ plugin: 'status-sessao', key: 'mediaTarefas' } as const, null)
 
-const montar = (limites: SessionRateLimit[], ctx: SessionContextUsage) =>
-  `${indicadorJanela(limites, 'five_hour', 'sessão')} | ${indicadorJanela(limites, 'seven_day', 'semana')} | ${indicadorContexto(ctx)}`
+const montar = (limites: SessionRateLimit[], ctx: SessionContextUsage) => [
+  indicadorJanela(limites, 'five_hour', 'sessão'),
+  indicadorJanela(limites, 'seven_day', 'semana'),
+  indicadorContexto(ctx),
+]
 ```
 
 - **`atom(ref, inicial)`** dá nome a um valor em `$.state`: o plugin, a chave (a mesma do contrato) e o valor antes da primeira escrita.
@@ -223,7 +273,7 @@ As duas devolvem uma `Promise`: o hook que as chama precisa ser `async` e usar `
 
 O Passo 5 acrescenta mais átomos, um para cada chave nova do contrato, escritos da mesma forma.
 
-`custo`, `custoInicio`, `cache` e `gravado` guardam números, não texto: o texto de `tarefa` e `cache-hit` é montado na hora do desenho. Assim, quando um `/clear` muda o início da tarefa, a linha mostra `tarefa ~$0.00` na hora, sem esperar os próximos números.
+`custo`, `custoInicio`, `cache`, `gravado` e `mediaTarefas` guardam números, não indicadores prontos: `tarefa` e `cache-hit` são montados na hora do desenho. Assim, quando um `/clear` muda o início da tarefa, a linha mostra `tarefa ~$0.00` na hora, sem esperar os próximos números.
 
 ### 4d. Os seis hooks dos indicadores
 
@@ -231,11 +281,14 @@ Algumas linhas destes hooks servem ao Passo 5 e são explicadas lá; os itens de
 
 ```ts
 // Lê os números atuais, guarda e devolve o custo: usado no início da sessão e depois de um /clear.
+// Também calcula a média do histórico, que a cor da tarefa usa: o /clear acabou de pôr uma tarefa nele.
 async function guardarAgora($: EngineInterface) {
   const usage = await $.session.usage()
   const usd = usage.cost?.usd ?? null
-  await update($, texto, () => montar(usage.rateLimits, usage.context))
+  await update($, medidas, () => montar(usage.rateLimits, usage.context))
   await update($, custo, () => usd)
+  const lista = await lerTarefas($).catch(() => [])
+  await update($, mediaTarefas, () => (lista.length ? lista.reduce((s, t) => s + t.custo, 0) / lista.length : null))
   if ((await read($, inicioEm)) === 0) {
     const agora = await $.clock.now()
     await update($, inicioEm, () => agora)
@@ -267,7 +320,7 @@ export const register: Register = on => {
 
   // O motor dispara 'session.measure' quando os números mudam (após cada turno).
   on('session.measure', async ($, e, next) => {
-    await update($, texto, () => montar(e.rateLimits, e.context))
+    await update($, medidas, () => montar(e.rateLimits, e.context))
     await update($, custo, () => e.cost?.usd ?? null)
     const pct = e.context.percent
     if (pct !== undefined) {
@@ -315,22 +368,33 @@ export const register: Register = on => {
   // O hook devolve uma coluna: em cima, a linha do motor como ele a desenha (await next(e));
   // embaixo, uma linha só dos indicadores. Assim a linha do motor pode crescer sem empurrá-los.
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
-    const t = await read($, texto)
-    if (!t) return next(e)
+    const m = await read($, medidas)
+    if (m.length === 0) return next(e)
     const { Box, Text } = $.ui.resolve(e)
-    const tarefa = indicadorTarefa(await read($, custo), await read($, custoInicio))
-    const c = indicadorCache(await read($, cache), await read($, gravado))
-    // Compactações e subagentes só aparecem quando há algum.
+    const lista = [
+      ...m,
+      indicadorTarefa(await read($, custo), await read($, custoInicio), await read($, mediaTarefas)),
+      indicadorCache(await read($, cache), await read($, gravado)),
+    ]
+    // Compactações e subagentes só aparecem quando há algum. São contagens: sem semáforo.
     const comp = await read($, compactacoes)
     const ag = await read($, agentes)
-    const extra = `${comp ? ` | compact ${comp}` : ''}${ag ? ` | agentes ${ag}` : ''}`
-    const nosso = `${t} | ${tarefa} | ${c}${extra}`
+    if (comp) lista.push({ nome: 'compact', valor: `${comp}`, nivel: null })
+    if (ag) lista.push({ nome: 'agentes', valor: `${ag}`, nivel: null })
+
+    // Cada indicador vira trechos de Text: o nome em azul, o valor na cor do nível, a nota e o "|" apagados.
+    // As cores são chaves do tema do Claude Code: acompanham o tema claro ou escuro.
+    const trechos = lista.flatMap((ind, i) => [
+      ...(i > 0 ? [<Text dimColor>{' | '}</Text>] : []),
+      <Text color="suggestion">{ind.nome}</Text>,
+      ' ',
+      ind.nivel ? <Text color={COR[ind.nivel]}>{ind.valor}</Text> : ind.valor,
+      ...(ind.nota ? [<Text dimColor>{ind.nota}</Text>] : []),
+    ])
     return (
       <Box flexDirection="column">
         {await next(e)}
-        <Text dimColor wrap="truncate-end">
-          {nosso}
-        </Text>
+        <Text wrap="truncate-end">{trechos}</Text>
       </Box>
     )
   })
@@ -341,16 +405,18 @@ Entre o `session.end` e o `ui.render` o arquivo tem mais hooks (`session.compact
 
 `EngineInterface`, o tipo do `$`, entra no `import type` do começo do arquivo, ao lado de `Register`.
 
-- **`session.start`** roda quando a sessão começa e a cada recarga do mod. O hook *pede* os números com `$.session.usage()` e os guarda (`guardarAgora`). As outras duas linhas registram o `/relatorio` e conferem se o painel dele ainda existe (Passo 5b).
+- **`session.start`** roda quando a sessão começa e a cada recarga do mod. O hook *pede* os números com `$.session.usage()` e os guarda (`guardarAgora`). `guardarAgora` também calcula `mediaTarefas`, o custo médio das tarefas do histórico, para a cor de `tarefa`. Como ela roda de novo depois de cada `/clear`, a média já inclui a tarefa que o `/clear` acabou de encerrar. O `.catch(() => [])` deixa a média de fora se o `$.store` falhar, em vez de impedir os indicadores. As outras duas linhas registram o `/relatorio` e conferem se o painel dele ainda existe (Passo 5b).
 - **`classic.SessionStart`** é o evento `SessionStart` dos hooks clássicos (os do `settings.json`), que um mod também pode ouvir. Depois de um `/clear`, ele chega com `e.source === 'clear'`. É a única forma de o mod saber que a conversa nova começou, porque o `session.start` não roda de novo. O `.catch` deixa a conversa nova começar mesmo se o hook falhar: sem ele, o `validate` avisa `gating hook without .catch`. Veja o quadro abaixo.
 - **`session.measure`** é disparado pelo Claude Code quando os números mudam: depois de cada turno, quando uma janela de uso sobe um ponto inteiro ou quando o custo cresce. Os números já chegam em `e`, então o hook não precisa pedir nada.
 - **`turn.complete`** roda no fim de cada turno e guarda a taxa de acerto do cache e os tokens gravados (`cache_creation_input_tokens`). `e.usage` pode faltar (um turno interrompido antes da resposta, por exemplo), por isso o `if`. O evento também chega no fim de cada turno de um **subagente**, com `e.agentId`. Um subagente começa com o contexto vazio, então o cache-hit dele é baixo e diz nada sobre a sua conversa. Até a 0.5.3 o mod não fazia essa distinção, e um subagente fazia o indicador cair para perto de 0%. O `!e.agentId` deixa esses turnos de fora. As somas (`turnos`, `entrada`, `lidoDoCache`) e o aviso de cache expirado são do Passo 5.
 - **`session.end`** roda quando a conversa termina. Um `/clear` chega aqui com `e.reason === 'clear'`. O hook guarda o custo daquele momento como início da próxima tarefa e apaga os números de cache do turno anterior. A primeira linha, `guardarTarefa`, vale para qualquer fim (Passo 5a).
-- **`ui.render` em `PromptHint`** é chamado quando o Claude Code desenha a linha de dicas abaixo do prompt. O hook devolve uma árvore própria: um `Box` em coluna (`flexDirection="column"`) com duas linhas. A primeira é `await next(e)`, a linha de dicas exatamente como o Claude Code (e qualquer mod abaixo deste) a desenharia; ela continua mudando sozinha (`esc to interrupt` durante um turno, o modo de permissão). A segunda é um `Text` com os indicadores, apagado (`dimColor`) como a linha de cima; se a janela for estreita, `wrap="truncate-end"` corta o fim em vez de quebrar em duas linhas. `Box` e `Text` vêm de `$.ui.resolve(e)`, a tabela de elementos da superfície que está desenhando. Antes dos primeiros números, `t` é `''` e o hook passa `e` sem mudança. `extra` acrescenta `| compact 1 | agentes 2` só quando há compactações ou subagentes (Passo 5d).
+- **`ui.render` em `PromptHint`** é chamado quando o Claude Code desenha a linha de dicas abaixo do prompt. O hook devolve uma árvore própria: um `Box` em coluna (`flexDirection="column"`) com duas linhas. A primeira é `await next(e)`, a linha de dicas exatamente como o Claude Code (e qualquer mod abaixo deste) a desenharia; ela continua mudando sozinha (`esc to interrupt` durante um turno, o modo de permissão). A segunda é um `Text` com os indicadores. `Box` e `Text` vêm de `$.ui.resolve(e)`, a tabela de elementos da superfície que está desenhando. Antes dos primeiros números, `medidas` é `[]` e o hook passa `e` sem mudança.
+- **`lista`** junta os três indicadores guardados com `tarefa` e `cache-hit`, montados agora. `compact` e `agentes` entram só quando há algum (Passo 5d), com `nivel: null`: são contagens, sem um "bom" ou "ruim".
+- **`trechos`** transforma cada indicador em pedaços: o `|` apagado (`dimColor`) antes de todos menos o primeiro, o nome num `Text` com `color="suggestion"` (o azul do tema), um espaço, o valor num `Text` com a cor do nível (ou sem `Text`, sem cor, quando `nivel` é `null`) e a nota apagada. `flatMap` junta os pedaços de todos os indicadores numa lista só, que vira os filhos de um `Text`. Um `Text` dentro de outro continua na mesma linha: é assim que uma linha tem várias cores. Se a janela for estreita, `wrap="truncate-end"` corta o fim em vez de quebrar em duas linhas.
 
 > **O que o `/clear` apaga.** O `/clear` encerra a conversa e o processo continua com outro id de sessão. Os valores em `$.state` são da conversa: na nova, todos os átomos voltam ao valor inicial. Sem o hook `classic.SessionStart`, `texto` voltava a `''` e os indicadores sumiam até o `session.measure` do primeiro turno. Por isso o início da tarefa passa por `inicioDaProxima`, uma variável do módulo: ela sobrevive ao `/clear` (o módulo continua carregado), mas não a uma recarga do mod.
 
-> Na versão 0.1.0 o mod usava `$.ui.status(texto)`. Essa chamada é mais simples, mas desenha uma linha própria, acima da linha de dicas. Da 0.2.0 à 0.6.0 o mod usava `e.props.tail`, um texto que o Claude Code desenha no fim da própria linha de dicas: tudo ficava numa linha só, mas quando a linha de dicas crescia ela empurrava os indicadores para a direita e o fim deles era cortado. Desde a 0.6.1 os indicadores ficam numa linha própria, abaixo da linha de dicas.
+> Na versão 0.1.0 o mod usava `$.ui.status(texto)`. Essa chamada é mais simples, mas desenha uma linha própria, acima da linha de dicas. Da 0.2.0 à 0.6.0 o mod usava `e.props.tail`, um texto que o Claude Code desenha no fim da própria linha de dicas: tudo ficava numa linha só, mas quando a linha de dicas crescia ela empurrava os indicadores para a direita e o fim deles era cortado. Desde a 0.6.1 os indicadores ficam numa linha própria, abaixo da linha de dicas. As cores vieram na 0.7.0: um `tail` é um texto só, desenhado apagado, e não teria como dar uma cor a cada pedaço.
 
 ## Passo 5: medir o workflow
 
@@ -474,7 +540,7 @@ async function avisarContexto($: EngineInterface, pct: number) {
 - **Contexto cheio.** Quanto maior o contexto, mais caro cada turno (toda a conversa é reenviada) e mais perto da compactação automática, que resume a conversa e pode perder detalhes. `avisarContexto` acha o maior limite já passado (`[60, 80]`, de trás para a frente) e compara com o último avisado (`avisoContexto`). O aviso sai só quando o limite **sobe**: a 61%, a 65% e a 70% você recebe um aviso só. Se o contexto desce (depois de um `/compact`), `avisoContexto` desce junto, e o aviso pode voltar.
 - **Cache expirado.** No `turn.complete` (Passo 4d), um turno com cache-hit de pelo menos 80% seguido de um abaixo de 50%, gravando 10 mil tokens ou mais, quer dizer que o cache venceu: a conversa inteira foi paga de novo, pelo preço de gravação, que é maior que o normal. O caso típico é uma pausa longa no meio da tarefa.
 
-Os limites ficam em constantes no começo do arquivo (`LIMITES_CONTEXTO`, `CACHE_BOM`, `CACHE_RUIM`, `REGRAVACAO`), fáceis de ajustar.
+Os limites ficam em constantes no começo do arquivo (`LIMITES_CONTEXTO`, `CACHE_BOM`, `CACHE_RUIM`, `REGRAVACAO`), fáceis de ajustar. As cores do Passo 4b usam as mesmas constantes, então o valor fica amarelo no mesmo momento em que o aviso aparece.
 
 ### 5d. Compactações e subagentes
 
@@ -551,7 +617,7 @@ on('store.set', (_, e) => {
 const relogio = mock.clock(on, { now: Date.UTC(2026, 10, 30, 12, 0) })
 ```
 
-O teste "a linha de dicas do motor fica intacta" falha na versão 0.6.0: lá, os indicadores iam para o fim da própria linha de dicas. O teste do subagente falha na versão 0.5.3: lá, o turno do subagente mudava o cache-hit para `0.0%`.
+Os dois testes das cores conferem a cor de cada pedaço: `ui.findAll({ type: 'Text' })` devolve também os `Text` de dentro da linha, e o `props.color` de cada um. Eles falham na versão 0.6.1, que não tinha cores. O teste "a linha de dicas do motor fica intacta" falha na versão 0.6.0: lá, os indicadores iam para o fim da própria linha de dicas. O teste do subagente falha na versão 0.5.3: lá, o turno do subagente mudava o cache-hit para `0.0%`.
 
 ```bash
 claude plugin test mods/status-sessao
@@ -561,6 +627,8 @@ claude plugin test mods/status-sessao
 tests/indicadores.test.tsx:
 (pass) mostra os cinco indicadores numa linha abaixo da linha de dicas
 (pass) a linha de dicas do motor fica intacta, acima dos indicadores
+(pass) nomes em azul; valores em verde, amarelo ou vermelho, como um semáforo
+(pass) a cor da tarefa compara o custo com a média do histórico
 (pass) o custo da tarefa recomeça no /clear quando o motor não zera o total
 (pass) o custo da tarefa continua certo quando o motor zera o total no /clear
 (pass) números perto de um milhão viram "M", não "1000k"

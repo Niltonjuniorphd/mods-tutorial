@@ -74,13 +74,21 @@ async function limpar($: Parameters<TestBody>[0]) {
   await $.classic.SessionStart({ source: 'clear' } as never)
 }
 
-// A linha dos indicadores, abaixo da linha de dicas.
-async function linha($: Parameters<TestBody>[0]) {
+// Os Text desenhados, na ordem do documento: [0] a linha de dicas, [1] a linha dos indicadores,
+// e depois os trechos coloridos dentro dela (nomes, valores, separadores).
+async function textos($: Parameters<TestBody>[0]) {
   const ui = await $.ui.mount(DICAS)
-  const texto = (await ui.findAll({ type: 'Text' })).at(-1)?.text
+  const todos = await ui.findAll({ type: 'Text' })
   await ui.unmount()
-  return texto
+  return todos
 }
+
+// A linha dos indicadores, abaixo da linha de dicas.
+const linha = async ($: Parameters<TestBody>[0]) => (await textos($))[1]?.text
+
+// A cor com que o trecho de texto exato foi desenhado.
+const cor = async ($: Parameters<TestBody>[0], trecho: string) =>
+  (await textos($)).slice(2).find(t => t.text === trecho)?.props.color
 
 test('mostra os cinco indicadores numa linha abaixo da linha de dicas', async ($, on) => {
   const estado = { usd: 0.38 }
@@ -101,10 +109,49 @@ test('a linha de dicas do motor fica intacta, acima dos indicadores', async ($, 
   motor(on, { usd: 0.38 })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as never)
 
-  const ui = await $.ui.mount(DICAS)
-  const textos = (await ui.findAll({ type: 'Text' })).map(t => t.text)
-  await ui.unmount()
-  expect(textos).toEqual(['? for shortcuts', 'sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache-hit --'])
+  const [dicas, indicadores] = await textos($)
+  expect(dicas?.text).toBe('? for shortcuts')
+  expect(indicadores?.text).toBe('sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache-hit --')
+})
+
+test('nomes em azul; valores em verde, amarelo ou vermelho, como um semáforo', async ($, on) => {
+  motor(on, { usd: 0.38 })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as never)
+  await $.turn.complete({
+    reason: 'answer',
+    answer: 'pronto',
+    usage: { input_tokens: 400, cache_read_input_tokens: 600, cache_creation_input_tokens: 0, output_tokens: 10 },
+  } as never)
+  // sessão 85%: vermelho. Semana 9%: verde. Contexto em 65%: amarelo. Cache-hit 60.0%: amarelo.
+  await $.session.measure({
+    context: { tokens: 130_000, window: 200_000, percent: 65 },
+    rateLimits: [{ kind: 'five_hour', percentUsed: 85 }, { kind: 'seven_day', percentUsed: 9 }],
+    cost: { usd: 0.38 },
+    changed: ['cost'],
+  } as never)
+
+  expect(await cor($, 'sessão')).toBe('suggestion')
+  expect(await cor($, 'cache-hit')).toBe('suggestion')
+  expect(await cor($, '85%')).toBe('error')
+  expect(await cor($, '9%')).toBe('success')
+  expect(await cor($, '130k/200k (65%)')).toBe('warning')
+  expect(await cor($, '60.0%')).toBe('warning')
+  // Sem histórico de tarefas, o custo fica sem cor.
+  expect(await cor($, '~$0.38')).toBeUndefined()
+})
+
+test('a cor da tarefa compara o custo com a média do histórico', async ($, on) => {
+  const anteriores = [1, 3].map(custo => ({ inicio: 0, fim: 0, pasta: '/', custo, turnos: 1, cacheHit: null, picoContexto: 0, compactacoes: 0, agentes: 0 }))
+  const estado = { usd: 1.5 }
+  motor(on, estado, { tarefas: anteriores }) // média de $2.00
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as never)
+  expect(await cor($, '~$1.50')).toBe('success')
+
+  await medir($, 3)
+  expect(await cor($, '~$3.00')).toBe('warning')
+
+  await medir($, 4.5)
+  expect(await cor($, '~$4.50')).toBe('error')
 })
 
 test('o custo da tarefa recomeça no /clear quando o motor não zera o total', async ($, on) => {

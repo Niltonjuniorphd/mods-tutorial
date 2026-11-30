@@ -57,6 +57,8 @@ O `status-sessao` acrescenta cinco indicadores numa linha própria, logo abaixo 
 sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache-hit 99.6% (+150)
 ```
 
+Os nomes aparecem em azul e os valores coloridos como um semáforo: verde (ok), amarelo (atenção) e vermelho (ruim). Os limites de cada indicador estão no [capítulo 2](docs/02-indicadores-de-status.md).
+
 Eles servem para administrar o consumo de tokens num fluxo de trabalho em que cada tarefa começa e termina com um `/clear`.
 
 ### O que cada valor significa

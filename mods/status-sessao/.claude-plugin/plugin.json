@@ -1,6 +1,6 @@
 {
   "name": "status-sessao",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "author": { "name": "Nilton" },
   "license": "MIT",
   "description": "Mostra numa linha abaixo da linha de dicas do prompt o uso da sessão (limite de 5h), o uso semanal, o uso da janela de contexto, o custo da tarefa desde o /clear e o cache-hit; avisa quando o contexto enche ou o cache expira; /relatorio abre um painel com a composição do contexto e o histórico de custo das tarefas.",

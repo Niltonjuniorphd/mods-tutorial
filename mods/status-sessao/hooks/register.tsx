@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionContextUsage, SessionRateLimit, TurnUsage } from 'claude-code'
 
-import type { Parte, Tarefa } from '../types'
+import type { Indicador, Nivel, Parte, Tarefa } from '../types'
 
 // Formata um número de tokens de forma curta: 1234 -> "1.2k", 200000 -> "200k", 1000000 -> "1M".
 // O "+" na frente tira o ".0" que sobra de toFixed: "1.0" -> 1 -> "1M".
@@ -13,23 +13,40 @@ const curto = (n: number) =>
       ? `${(n / 1000).toFixed(n >= 99_950 ? 0 : 1)}k`
       : `${n}`
 
+// O semáforo: o nível de um valor, dados o limite de atenção (amarelo) e o de ruim (vermelho).
+// nivelAlto serve quando um valor alto é ruim (uso, contexto, custo); nivelBaixo, quando um valor baixo é ruim (cache-hit).
+const nivelAlto = (v: number, atencao: number, ruim: number): Nivel => (v >= ruim ? 'ruim' : v >= atencao ? 'atencao' : 'ok')
+const nivelBaixo = (v: number, atencao: number, ruim: number): Nivel => (v < ruim ? 'ruim' : v < atencao ? 'atencao' : 'ok')
+
 // Indicadores 1 e 2: quanto de uma janela de uso já foi gasto.
 // 'five_hour' é a janela de 5 horas (o "limite da sessão"); 'seven_day', a semanal.
-const indicadorJanela = (limites: SessionRateLimit[], kind: string, rotulo: string) => {
+const indicadorJanela = (limites: SessionRateLimit[], kind: string, nome: string): Indicador => {
   const janela = limites.find(l => l.kind === kind)
-  return janela ? `${rotulo} ${janela.percentUsed}%` : `${rotulo} --`
+  return janela
+    ? { nome, valor: `${janela.percentUsed}%`, nivel: nivelAlto(janela.percentUsed, ...LIMITES_JANELA) }
+    : { nome, valor: '--', nivel: null }
 }
 
 // Indicador 3: quantos tokens a janela de contexto está usando, do total disponível.
-const indicadorContexto = (ctx: SessionContextUsage) =>
+const indicadorContexto = (ctx: SessionContextUsage): Indicador =>
   ctx.tokens === undefined
-    ? `contexto --/${curto(ctx.window)}`
-    : `contexto ${curto(ctx.tokens)}/${curto(ctx.window)} (${ctx.percent ?? 0}%)`
+    ? { nome: 'contexto', valor: `--/${curto(ctx.window)}`, nivel: null }
+    : {
+        nome: 'contexto',
+        valor: `${curto(ctx.tokens)}/${curto(ctx.window)} (${ctx.percent ?? 0}%)`,
+        nivel: nivelAlto(ctx.percent ?? 0, ...LIMITES_CONTEXTO),
+      }
 
 // Indicador 4: quanto a tarefa atual custou desde o último /clear (uma estimativa, por isso o "~").
 // O início é decidido uma vez, logo depois do /clear (inicioDaTarefa); aqui basta subtrair.
-const indicadorTarefa = (custo: number | null, inicio: number) =>
-  custo === null ? 'tarefa --' : `tarefa ~$${Math.max(0, custo - inicio).toFixed(2)}`
+// A cor compara com o custo médio das tarefas do histórico: até a média, verde; até o dobro, amarelo; acima, vermelho.
+// Sem histórico (media null ou 0) não há com que comparar, e o valor fica sem cor.
+const indicadorTarefa = (custo: number | null, inicio: number, media: number | null): Indicador => {
+  if (custo === null) return { nome: 'tarefa', valor: '--', nivel: null }
+  const gasto = Math.max(0, custo - inicio)
+  const nivel: Nivel = !media ? null : gasto > 2 * media ? 'ruim' : gasto > media ? 'atencao' : 'ok'
+  return { nome: 'tarefa', valor: `~$${gasto.toFixed(2)}`, nivel }
+}
 
 // Onde a tarefa nova começa, decidido logo depois do /clear.
 // Se o Claude Code zerou o total no /clear, o total lido agora é menor que o do fim da tarefa anterior:
@@ -41,15 +58,23 @@ const inicioDaTarefa = (custoAgora: number | null, custoNoClear: number) =>
 
 // Indicador 5: quanto da entrada do último turno veio do cache (lido com desconto),
 // e entre parênteses quantos tokens o turno gravou no cache, se gravou algum.
-const indicadorCache = (pct: number | null, gravado: number | null) =>
-  pct === null ? 'cache-hit --' : `cache-hit ${pct.toFixed(1)}%${gravado ? ` (+${curto(gravado)})` : ''}`
+const indicadorCache = (pct: number | null, gravado: number | null): Indicador =>
+  pct === null
+    ? { nome: 'cache-hit', valor: '--', nivel: null }
+    : {
+        nome: 'cache-hit',
+        valor: `${pct.toFixed(1)}%`,
+        nivel: nivelBaixo(pct, CACHE_BOM, CACHE_RUIM),
+        nota: gravado ? ` (+${curto(gravado)})` : undefined,
+      }
 
 // Parte da entrada que veio do cache, de 0 a 100 com uma casa decimal; null se nada foi lido.
 const porcento = (lido: number, total: number) => (total === 0 ? null : Math.round((lido / total) * 1000) / 10)
 const entradaDoTurno = (u: TurnUsage) => u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
 
-// Avisos: o contexto passou de um destes limites (%), ou o cache caiu de repente.
-const LIMITES_CONTEXTO = [60, 80]
+// Avisos e cores: o contexto passou de um destes limites (%), ou o cache caiu de repente.
+const LIMITES_JANELA = [50, 80] as const // % de uso das janelas de 5h e de 7 dias: amarelo, vermelho
+const LIMITES_CONTEXTO = [60, 80] as const
 const CACHE_BOM = 80 // % de cache-hit de um turno normal
 const CACHE_RUIM = 50 // abaixo disto, depois de um turno bom, o cache expirou
 const REGRAVACAO = 10_000 // tokens gravados no cache que merecem o aviso
@@ -57,13 +82,16 @@ const REGRAVACAO = 10_000 // tokens gravados no cache que merecem o aviso
 const CHAVE_TAREFAS = 'tarefas'
 const MAX_TAREFAS = 500
 const PAINEL = 'relatorio'
+// A cor de cada nível do semáforo, em chaves do tema.
+const COR = { ok: 'success', atencao: 'warning', ruim: 'error' } as const
 
 // Os valores guardados em $.state para o desenho ler (contrato em types/index.d.ts).
-const texto = atom({ plugin: 'status-sessao', key: 'texto' } as const, '')
+const medidas = atom({ plugin: 'status-sessao', key: 'medidas' } as const, [])
 const custo = atom({ plugin: 'status-sessao', key: 'custo' } as const, null)
 const custoInicio = atom({ plugin: 'status-sessao', key: 'custoInicio' } as const, 0)
 const cache = atom({ plugin: 'status-sessao', key: 'cache' } as const, null)
 const gravado = atom({ plugin: 'status-sessao', key: 'gravado' } as const, null)
+const mediaTarefas = atom({ plugin: 'status-sessao', key: 'mediaTarefas' } as const, null)
 const inicioEm = atom({ plugin: 'status-sessao', key: 'inicioEm' } as const, 0)
 const turnos = atom({ plugin: 'status-sessao', key: 'turnos' } as const, 0)
 const entrada = atom({ plugin: 'status-sessao', key: 'entrada' } as const, 0)
@@ -75,15 +103,21 @@ const avisoContexto = atom({ plugin: 'status-sessao', key: 'avisoContexto' } as 
 const relatorioAberto = atom({ plugin: 'status-sessao', key: 'relatorioAberto' } as const, false)
 const composicao = atom({ plugin: 'status-sessao', key: 'composicao' } as const, [])
 
-const montar = (limites: SessionRateLimit[], ctx: SessionContextUsage) =>
-  `${indicadorJanela(limites, 'five_hour', 'sessão')} | ${indicadorJanela(limites, 'seven_day', 'semana')} | ${indicadorContexto(ctx)}`
+const montar = (limites: SessionRateLimit[], ctx: SessionContextUsage) => [
+  indicadorJanela(limites, 'five_hour', 'sessão'),
+  indicadorJanela(limites, 'seven_day', 'semana'),
+  indicadorContexto(ctx),
+]
 
 // Lê os números atuais, guarda e devolve o custo: usado no início da sessão e depois de um /clear.
+// Também calcula a média do histórico, que a cor da tarefa usa: o /clear acabou de pôr uma tarefa nele.
 async function guardarAgora($: EngineInterface) {
   const usage = await $.session.usage()
   const usd = usage.cost?.usd ?? null
-  await update($, texto, () => montar(usage.rateLimits, usage.context))
+  await update($, medidas, () => montar(usage.rateLimits, usage.context))
   await update($, custo, () => usd)
+  const lista = await lerTarefas($).catch(() => [])
+  await update($, mediaTarefas, () => (lista.length ? lista.reduce((s, t) => s + t.custo, 0) / lista.length : null))
   if ((await read($, inicioEm)) === 0) {
     const agora = await $.clock.now()
     await update($, inicioEm, () => agora)
@@ -198,7 +232,7 @@ export const register: Register = on => {
 
   // O motor dispara 'session.measure' quando os números mudam (após cada turno).
   on('session.measure', async ($, e, next) => {
-    await update($, texto, () => montar(e.rateLimits, e.context))
+    await update($, medidas, () => montar(e.rateLimits, e.context))
     await update($, custo, () => e.cost?.usd ?? null)
     const pct = e.context.percent
     if (pct !== undefined) {
@@ -339,22 +373,33 @@ export const register: Register = on => {
   // O hook devolve uma coluna: em cima, a linha do motor como ele a desenha (await next(e));
   // embaixo, uma linha só dos indicadores. Assim a linha do motor pode crescer sem empurrá-los.
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
-    const t = await read($, texto)
-    if (!t) return next(e)
+    const m = await read($, medidas)
+    if (m.length === 0) return next(e)
     const { Box, Text } = $.ui.resolve(e)
-    const tarefa = indicadorTarefa(await read($, custo), await read($, custoInicio))
-    const c = indicadorCache(await read($, cache), await read($, gravado))
-    // Compactações e subagentes só aparecem quando há algum.
+    const lista = [
+      ...m,
+      indicadorTarefa(await read($, custo), await read($, custoInicio), await read($, mediaTarefas)),
+      indicadorCache(await read($, cache), await read($, gravado)),
+    ]
+    // Compactações e subagentes só aparecem quando há algum. São contagens: sem semáforo.
     const comp = await read($, compactacoes)
     const ag = await read($, agentes)
-    const extra = `${comp ? ` | compact ${comp}` : ''}${ag ? ` | agentes ${ag}` : ''}`
-    const nosso = `${t} | ${tarefa} | ${c}${extra}`
+    if (comp) lista.push({ nome: 'compact', valor: `${comp}`, nivel: null })
+    if (ag) lista.push({ nome: 'agentes', valor: `${ag}`, nivel: null })
+
+    // Cada indicador vira trechos de Text: o nome em azul, o valor na cor do nível, a nota e o "|" apagados.
+    // As cores são chaves do tema do Claude Code: acompanham o tema claro ou escuro.
+    const trechos = lista.flatMap((ind, i) => [
+      ...(i > 0 ? [<Text dimColor>{' | '}</Text>] : []),
+      <Text color="suggestion">{ind.nome}</Text>,
+      ' ',
+      ind.nivel ? <Text color={COR[ind.nivel]}>{ind.valor}</Text> : ind.valor,
+      ...(ind.nota ? [<Text dimColor>{ind.nota}</Text>] : []),
+    ])
     return (
       <Box flexDirection="column">
         {await next(e)}
-        <Text dimColor wrap="truncate-end">
-          {nosso}
-        </Text>
+        <Text wrap="truncate-end">{trechos}</Text>
       </Box>
     )
   })
