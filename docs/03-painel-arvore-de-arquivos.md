@@ -2,7 +2,7 @@
 
 Neste capítulo você vai construir o mod [`arvore-arquivos`](../mods/arvore-arquivos). Ele tem duas partes:
 
-- um **botão** azul à direita, na linha abaixo do prompt: `≡ arquivos` abre o painel e vira `✕ arquivos` enquanto ele está aberto;
+- um **botão** azul à direita, na segunda linha abaixo do prompt: `≡ arquivos` abre o painel e vira `✕ arquivos` enquanto ele está aberto;
 - um **painel** à direita do terminal com a árvore de diretórios da pasta onde a sessão roda:
 
 ```
@@ -83,7 +83,7 @@ O `tsconfig.json` (uma linha, `"extends": "./.claude-plugin/types/tsconfig.json"
 ```json
 {
   "name": "arvore-arquivos",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "author": { "name": "Nilton" },
   "license": "MIT",
   "description": "Um botão azul abaixo do prompt abre um painel à direita com a árvore de arquivos do projeto: pastas que abrem e fecham, cores do git, branch, filtro de alterados e pré-visualização com diff de cada arquivo.",
@@ -395,26 +395,24 @@ async function fechar($) {
 on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
   const { Box, Button, Text } = $.ui.resolve(e)
   const aberto = await read($, estaAberto)
-
-  if (e.viewport?.isFullscreen === false) {
-    return (
-      <Box gap={1}>
-        {await next(e)}
-        <Text dimColor>
-          {aberto ? 'arquivos: ctrl+x tab' : 'arquivos: /arvore'}
-        </Text>
-      </Box>
-    )
-  }
-
-  return (
-    <Box gap={1}>
-      {await next(e)}
+  const controle =
+    e.viewport?.isFullscreen === false ? (
+      <Text dimColor>{aberto ? 'arquivos: ctrl+x tab' : 'arquivos: /arvore'}</Text>
+    ) : (
       <Button key="alternar" plain onPress={() => (aberto ? fechar($) : abrir($))}>
         <Text color="white" backgroundColor="blue">
           {aberto ? ' ✕ arquivos ' : ' ≡ arquivos '}
         </Text>
       </Button>
+    )
+
+  // Com um modo ligado, ele ocupa a primeira linha e o botão fica embaixo.
+  // Sem modo, uma linha em branco ocupa o lugar dele e mantém o botão na segunda.
+  return (
+    <Box flexDirection="column" alignItems="flex-end">
+      {e.props.modes.length === 0 && <Text> </Text>}
+      {await next(e)}
+      {controle}
     </Box>
   )
 })
@@ -432,6 +430,7 @@ Se você tentar pôr um `Button` num lugar que não aceita, o Claude Code pula o
 
 **Detalhes do código:**
 
+- **Segunda linha.** A primeira fica livre para o que o Claude Code mostra ali. O desenho é uma coluna (`flexDirection="column"`), alinhada à direita (`alignItems="flex-end"`). Com um modo ligado, ele ocupa a primeira linha. Sem modo (`e.props.modes` vazio), um `<Text> </Text>` em branco ocupa o lugar. Um `height` fixo não serve: o `SessionMode` recusa um `Box` com essa propriedade em volta do que o motor desenha.
 - **`{await next(e)}`** desenha o que o Claude Code já mostraria ali (os modos). Sem isso, o mod esconderia os modos e os desenhos de outros mods nesse lugar.
 - **`plain`** tira os colchetes do botão (`[ label ]`), e o `<Text>` de dentro define a aparência: branco sobre fundo azul.
 - **`key="alternar"`** é o endereço do botão. O teste do passo 6 usa esse endereço para apertá-lo.
@@ -778,6 +777,7 @@ test('o botão abre e fecha o painel', async ($, on) => {
 ```
 
 - `$.ui.mount(...)` desenha um lugar da tela (aqui o `SessionMode`) só com o seu mod.
+- Um segundo teste do arquivo monta o `SessionMode` sem modo (`modes: []`) e confere a linha em branco acima do botão. Ele falha na versão 0.5.0.
 - `ui.press({ key })` aperta o botão pelo `key` dele, e `ui.find({ key })` devolve o que está desenhado.
 - O teste não tem disco nem tela de verdade. Por isso, cada chamada que o mod faz ao `$` (`session.cwd`, `process.run`, `fs.list`, `ui.open`, `ui.close`) precisa de uma resposta falsa com `on(...)` devolvendo `{ value }`. Sem ela, o teste falha com `no implementation for ui.open`.
 - Aqui o `process.run` responde `exitCode: 128`, que é o que o git devolve fora de um repositório. Assim o teste do botão não depende do git.

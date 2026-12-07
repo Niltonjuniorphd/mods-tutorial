@@ -54,3 +54,15 @@ test('fora da tela cheia, no lugar do botão aparece a dica do /arvore', async (
   expect(await ui.find({ type: 'Text', text: 'arquivos: ctrl+x tab' })).toBeDefined()
   await ui.unmount()
 })
+
+test('sem modo ligado, uma linha em branco deixa o botão na segunda linha', async ($, on) => {
+  on('ui.render', ($, e) => {
+    const { Box } = $.ui.resolve(e)
+    return <Box />
+  })
+  const ui = await $.ui.mount({ ...BOTAO, props: { modes: [] } })
+  const textos = await ui.findAll({ type: 'Text' })
+  expect(textos[0]?.text).toBe(' ')
+  expect((await ui.find({ key: 'alternar' }))?.text).toBe(' ≡ arquivos ')
+  await ui.unmount()
+})

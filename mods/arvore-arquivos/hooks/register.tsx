@@ -309,32 +309,31 @@ export const register: Register = on => {
     return { text: `Painel de arquivos aberto acima do prompt. Use ctrl+x tab para entrar nele, Tab para andar e Enter para abrir uma pasta ou ver um arquivo. ${DICA_TELA_CHEIA}` }
   })
 
-  // 2. O botão: uma etiqueta azul à direita, na linha abaixo do prompt.
+  // 2. O botão: uma etiqueta azul à direita, na segunda linha abaixo do prompt.
   //    Esse lugar (SessionMode) é onde o Claude Code escreve os modos, como "focus".
+  //    O botão desce uma linha: a primeira fica livre para o que o Claude Code mostra ali.
   //    Fora da tela cheia o clique não chega: no lugar do botão vai uma dica com o comando.
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const aberto = await read($, estaAberto)
-
-    if (e.viewport?.isFullscreen === false) {
-      return (
-        <Box gap={1}>
-          {await next(e)}
-          <Text dimColor>
-            {aberto ? 'arquivos: ctrl+x tab' : 'arquivos: /arvore'}
-          </Text>
-        </Box>
-      )
-    }
-
-    return (
-      <Box gap={1}>
-        {await next(e)}
+    const controle =
+      e.viewport?.isFullscreen === false ? (
+        <Text dimColor>{aberto ? 'arquivos: ctrl+x tab' : 'arquivos: /arvore'}</Text>
+      ) : (
         <Button key="alternar" plain onPress={() => (aberto ? fechar($) : abrir($))}>
           <Text color="white" backgroundColor="blue">
             {aberto ? ' ✕ arquivos ' : ' ≡ arquivos '}
           </Text>
         </Button>
+      )
+
+    // Com um modo ligado, ele ocupa a primeira linha e o botão fica embaixo.
+    // Sem modo, uma linha em branco ocupa o lugar dele e mantém o botão na segunda.
+    return (
+      <Box flexDirection="column" alignItems="flex-end">
+        {e.props.modes.length === 0 && <Text> </Text>}
+        {await next(e)}
+        {controle}
       </Box>
     )
   })
