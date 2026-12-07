@@ -9,7 +9,7 @@ const TITULO = 'Arquivos'
 const VISTA = 'arquivo'
 // Sempre escondidas, mesmo fora de um repositório git.
 const IGNORAR = new Set(['.git', 'node_modules'])
-const COR: Record<Git, string> = { modificado: 'yellow', novo: 'green', 'mudou-dentro': 'yellow' }
+const COR: Record<Exclude<Git, 'ignorado'>, string> = { modificado: 'yellow', novo: 'green', 'mudou-dentro': 'yellow' }
 // Com o painel aberto, a árvore e o git são relidos a cada INTERVALO ms (um git pull, um editor externo).
 const INTERVALO = 5000
 // A pré-visualização lê no máximo LIMITE bytes: um painel desenha até 100 mil caracteres.
@@ -32,7 +32,7 @@ const visto = atom({ plugin: 'arvore-arquivos', key: 'visto' } as const, null)
 // Compara dois valores do $.state: só se grava o que mudou, e a releitura periódica não redesenha o painel à toa.
 const igual = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
-type InfoGit = { ignorados: Set<string>; estados: Map<string, Git>; alterados: Alterado[]; branch?: Branch }
+type InfoGit = { estados: Map<string, Git>; alterados: Alterado[]; branch?: Branch }
 
 // Roda o git só para ler, sem efeitos fora do esperado:
 // - core.fsmonitor=false: um .git/config pode mandar o git rodar um programa a cada status;
@@ -73,7 +73,7 @@ async function lerGit($: EngineInterface, pasta: string): Promise<InfoGit | unde
   const status = await rodarGit($, pasta, ['status', '--porcelain', '-z', '--branch', '--ignored', '--', '.'])
   if (status === undefined) return undefined
 
-  const info: InfoGit = { ignorados: new Set(), estados: new Map(), alterados: [] }
+  const info: InfoGit = { estados: new Map(), alterados: [] }
   // Com -z, cada item é "XY caminho" seguido de \0. Com --branch, o primeiro é "## branch".
   const itens = status.split('\0')
   for (let i = 0; i < itens.length; i++) {
@@ -92,7 +92,7 @@ async function lerGit($: EngineInterface, pasta: string): Promise<InfoGit | unde
     const absoluto = `${pasta}/${relativo}`
 
     if (xy === '!!') {
-      info.ignorados.add(absoluto)
+      info.estados.set(absoluto, 'ignorado') // não entra em alterados nem marca as pastas acima
       continue
     }
     const git = xy === '??' || xy[0] === 'A' ? 'novo' : 'modificado'
@@ -121,7 +121,7 @@ async function montarArvore($: EngineInterface, ctx: Contexto, relativa = '', pr
     return [] // pasta sem permissão de leitura, ou apagada no meio da leitura: aparece vazia
   }
   const itens = lidos
-    .filter(item => !IGNORAR.has(item.name) && !ctx.git?.ignorados.has(`${absoluta}/${item.name}`))
+    .filter(item => !IGNORAR.has(item.name))
     .sort((a, b) => Number(b.kind === 'dir') - Number(a.kind === 'dir') || a.name.localeCompare(b.name))
 
   const resultado: Linha[] = []
@@ -130,12 +130,14 @@ async function montarArvore($: EngineInterface, ctx: Contexto, relativa = '', pr
     const ehPasta = item.kind === 'dir'
     const caminho = relativa ? `${relativa}/${item.name}` : item.name
     const estaAberta = ehPasta && ctx.abertas.has(caminho)
-    // Dentro de uma pasta nova, tudo é novo: o git lista só a pasta.
-    const git = herdado ?? ctx.git?.estados.get(`${absoluta}/${item.name}`)
+    // Dentro de uma pasta nova ou ignorada, o git lista só a pasta: os filhos herdam o estado.
+    // Um item ignorado dentro de uma pasta nova é listado à parte e continua ignorado.
+    const proprio = ctx.git?.estados.get(`${absoluta}/${item.name}`)
+    const git = proprio === 'ignorado' ? proprio : (herdado ?? proprio)
 
     resultado.push({ prefixo: prefixo + (ehUltimo ? '└── ' : '├── '), nome: item.name, caminho, ehPasta, estaAberta, git })
     if (estaAberta) {
-      const filhos = await montarArvore($, ctx, caminho, prefixo + (ehUltimo ? '    ' : '│   '), git === 'novo' ? 'novo' : undefined)
+      const filhos = await montarArvore($, ctx, caminho, prefixo + (ehUltimo ? '    ' : '│   '), git === 'novo' || git === 'ignorado' ? git : undefined)
       resultado.push(...filhos)
     }
   }
@@ -356,14 +358,14 @@ export const register: Register = on => {
             <Text dimColor>{l.prefixo}</Text>
             {l.ehPasta ? (
               <Button key={`pasta:${l.caminho}`} plain onPress={() => alternarPasta($, l.caminho)}>
-                <Text bold color={l.git === 'novo' ? 'green' : 'blue'}>
+                <Text bold={l.git !== 'ignorado'} dimColor={l.git === 'ignorado'} color={l.git === 'novo' ? 'green' : 'blue'}>
                   {l.estaAberta ? '▾ ' : '▸ '}{l.nome}/
                 </Text>
                 {l.git === 'mudou-dentro' && <Text color="yellow"> •</Text>}
               </Button>
             ) : (
               <Button key={`arquivo:${l.caminho}`} plain onPress={() => verArquivo($, l.caminho)}>
-                <Text color={l.git ? COR[l.git] : undefined}>{l.nome}</Text>
+                <Text dimColor={l.git === 'ignorado'} color={l.git && l.git !== 'ignorado' ? COR[l.git] : undefined}>{l.nome}</Text>
               </Button>
             )}
           </Box>
@@ -398,7 +400,7 @@ export const register: Register = on => {
             <Text dimColor>sem mouse: ctrl+x tab entra · Tab anda · Enter escolhe · Esc sai</Text>
           )}
           <Text dimColor>
-            <Text color="yellow">modificado</Text> · <Text color="green">novo</Text>
+            <Text color="yellow">modificado</Text> · <Text color="green">novo</Text> · ignorado
           </Text>
         </Box>
         <Box marginTop={1} gap={1}>

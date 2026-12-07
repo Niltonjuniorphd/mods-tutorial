@@ -18,6 +18,7 @@ const pasta = (name: string) => ({ name, kind: 'dir' as const, size: 0, mtimeMs:
 const DISCO: Record<string, FsEntry[]> = {
   '/projeto': [pasta('src'), pasta('dist'), arquivo('README.md'), arquivo('.env')],
   '/projeto/src': [arquivo('app.ts'), arquivo('novo.ts')],
+  '/projeto/dist': [arquivo('saida.pdf')],
 }
 const GIT_STATUS = [' M src/app.ts', '?? src/novo.ts', '!! dist/', '!! .env', ''].join('\0')
 
@@ -34,7 +35,7 @@ function projeto(on: Parameters<TestBody>[1]) {
   mock.clock(on) // a releitura periódica: o relógio só anda quando o teste manda
 }
 
-test('esconde o que o .gitignore ignora e marca a pasta com mudanças', async ($, on) => {
+test('mostra esmaecido o que o .gitignore ignora e marca a pasta com mudanças', async ($, on) => {
   projeto(on)
   const botao = await $.ui.mount(BOTAO)
   await botao.press({ key: 'alternar' })
@@ -43,8 +44,13 @@ test('esconde o que o .gitignore ignora e marca a pasta com mudanças', async ($
   expect(await ui.find({ key: 'pasta:src' })).toBeDefined()
   expect((await ui.find({ key: 'pasta:src' }))?.text).toBe('▸ src/ •')
   expect(await ui.find({ key: 'arquivo:README.md' })).toBeDefined()
-  expect(await ui.find({ key: 'pasta:dist' })).toBeUndefined()
-  expect(await ui.find({ key: 'arquivo:.env' })).toBeUndefined()
+  // Ignorados aparecem, esmaecidos; os demais não.
+  expect((await ui.find({ type: 'Text', text: '.env' }))?.props.dimColor).toBe(true)
+  expect((await ui.find({ type: 'Text', text: '▸ dist/' }))?.props.dimColor).toBe(true)
+  expect((await ui.find({ type: 'Text', text: 'README.md' }))?.props.dimColor).toBeFalsy()
+  // Tudo o que está dentro de uma pasta ignorada também aparece esmaecido.
+  await ui.press({ key: 'pasta:dist' })
+  expect((await ui.find({ type: 'Text', text: 'saida.pdf' }))?.props.dimColor).toBe(true)
   // Recolhida, a pasta não mostra os arquivos de dentro.
   expect(await ui.find({ key: 'arquivo:src/app.ts' })).toBeUndefined()
 

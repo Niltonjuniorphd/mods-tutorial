@@ -27,7 +27,7 @@ No painel:
 - **clicar numa pasta** abre (`▾`) ou fecha (`▸`) a pasta. Todas começam fechadas;
 - **clicar num arquivo** abre uma segunda aba, a **pré-visualização**: o conteúdo do arquivo com números de linha ou, se ele está modificado, o diff contra o último commit. Nela, a tecla `d` alterna entre diff e conteúdo, e a tecla `c` escreve `@caminho/do/arquivo` no prompt, para você pedir algo ao Claude sobre ele;
 - o botão **Só alterados** (tecla `a`) troca a árvore pela lista dos arquivos modificados e novos;
-- o que o **`.gitignore`** ignora não aparece;
+- o que o **`.gitignore`** ignora aparece esmaecido (`.git` e `node_modules` ficam escondidos);
 - as **cores do git** marcam os arquivos: amarelo para modificado e verde para novo. Uma pasta com mudanças dentro ganha um `•` amarelo, mesmo fechada;
 - com um dos painéis aberto, a árvore, o git e o arquivo aberto são **relidos a cada 5 segundos**. Um `git pull` ou uma edição em outro programa aparecem sem você fazer nada.
 
@@ -83,7 +83,7 @@ O `tsconfig.json` (uma linha, `"extends": "./.claude-plugin/types/tsconfig.json"
 ```json
 {
   "name": "arvore-arquivos",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "author": { "name": "Nilton" },
   "license": "MIT",
   "description": "Um botão azul abaixo do prompt abre um painel à direita com a árvore de arquivos do projeto: pastas que abrem e fecham, cores do git, branch, filtro de alterados e pré-visualização com diff de cada arquivo.",
@@ -104,9 +104,9 @@ O campo novo é `types`: ele aponta para o contrato de estado (passo 4). O `lice
 `types/index.d.ts`:
 
 ```ts
-// O que o git diz de um item: modificado, novo (ainda fora do git)
+// O que o git diz de um item: modificado, novo (ainda fora do git), ignorado
 // ou, numa pasta, que há mudança em algum arquivo dentro dela.
-export type Git = 'modificado' | 'novo' | 'mudou-dentro'
+export type Git = 'modificado' | 'novo' | 'mudou-dentro' | 'ignorado'
 
 export type Linha = {
   prefixo: string      // os traços da árvore: "│   ├── "
@@ -192,7 +192,7 @@ Um átomo é o endereço de um valor (`plugin` + `key`, as mesmas chaves do cont
 
 ### 5b. Perguntar ao git
 
-Para respeitar o `.gitignore`, o mod não lê o arquivo. Ler o `.gitignore` direito daria trabalho: há um em cada pasta, as regras têm `*`, `**` e `!`, e ainda existe o `.git/info/exclude` e o ignore global. Em vez disso, o mod pergunta ao próprio git, que já faz tudo isso. Com uma única chamada, ele descobre a branch, o que está ignorado, o que foi modificado e o que é novo:
+Para saber o que o `.gitignore` ignora, o mod não lê o arquivo. Ler o `.gitignore` direito daria trabalho: há um em cada pasta, as regras têm `*`, `**` e `!`, e ainda existe o `.git/info/exclude` e o ignore global. Em vez disso, o mod pergunta ao próprio git, que já faz tudo isso. Com uma única chamada, ele descobre a branch, o que está ignorado, o que foi modificado e o que é novo:
 
 ```ts
 async function rodarGit($, pasta, args) {
@@ -230,7 +230,7 @@ async function lerGit($, pasta) {
 
   | `XY` | Significa | No painel |
   |------|-----------|-----------|
-  | `!!` | ignorado pelo `.gitignore` | some |
+  | `!!` | ignorado pelo `.gitignore` | esmaecido |
   | `??` | novo, ainda fora do git | verde |
   | `A ` | novo, já no `git add` | verde |
   | ` M`, `M `, `MM`... | modificado | amarelo |
@@ -242,7 +242,7 @@ async function lerGit($, pasta) {
 A segunda metade da função percorre essas linhas e guarda tudo num objeto `info`:
 
 ```ts
-const info: InfoGit = { ignorados: new Set(), estados: new Map(), alterados: [] }
+const info: InfoGit = { estados: new Map(), alterados: [] }
 // Com -z, cada item é "XY caminho" seguido de \0. Com --branch, o primeiro é "## branch".
 const itens = status.split('\0')
 for (let i = 0; i < itens.length; i++) {
@@ -261,7 +261,7 @@ for (let i = 0; i < itens.length; i++) {
   const absoluto = `${pasta}/${relativo}`
 
   if (xy === '!!') {
-    info.ignorados.add(absoluto)
+    info.estados.set(absoluto, 'ignorado') // não entra em alterados nem marca as pastas acima
     continue
   }
   const git = xy === '??' || xy[0] === 'A' ? 'novo' : 'modificado'
@@ -310,7 +310,7 @@ async function montarArvore($, ctx, relativa = '', prefixo = '', herdado?) {
     return [] // pasta sem permissão de leitura, ou apagada no meio da leitura: aparece vazia
   }
   const itens = lidos
-    .filter(item => !IGNORAR.has(item.name) && !ctx.git?.ignorados.has(`${absoluta}/${item.name}`))
+    .filter(item => !IGNORAR.has(item.name))
     .sort(/* pastas primeiro, depois ordem alfabética */)
 
   for (const [i, item] of itens.entries()) {
@@ -318,8 +318,10 @@ async function montarArvore($, ctx, relativa = '', prefixo = '', herdado?) {
     const ehPasta = item.kind === 'dir'
     const caminho = relativa ? `${relativa}/${item.name}` : item.name
     const estaAberta = ehPasta && ctx.abertas.has(caminho)
-    // Dentro de uma pasta nova, tudo é novo: o git lista só a pasta.
-    const git = herdado ?? ctx.git?.estados.get(`${absoluta}/${item.name}`)
+    // Dentro de uma pasta nova ou ignorada, o git lista só a pasta: os filhos herdam o estado.
+    // Um item ignorado dentro de uma pasta nova é listado à parte e continua ignorado.
+    const proprio = ctx.git?.estados.get(`${absoluta}/${item.name}`)
+    const git = proprio === 'ignorado' ? proprio : (herdado ?? proprio)
     // uma linha com ├── (ou └── se ehUltimo); se a pasta está aberta, chama a si mesma
   }
 }
@@ -329,7 +331,7 @@ async function montarArvore($, ctx, relativa = '', prefixo = '', herdado?) {
 - Se `$.fs.list` falha (uma pasta sem permissão de leitura), o `try` faz essa pasta aparecer vazia. Sem ele, o erro derrubaria a árvore inteira, e o hook do `turn.complete` falharia a cada turno.
 - A função é **recursiva**: para cada pasta **aberta**, ela chama a si mesma com um prefixo maior (`│   ` ou `    `). Isso desenha as linhas verticais da árvore. Uma pasta fechada não é lida do disco, então um projeto grande não pesa.
 - O `ctx` (contexto) junta o que vale para a árvore inteira: a raiz, as pastas abertas (um `Set`, para consultar rápido) e a resposta do git.
-- `herdado` passa `'novo'` para tudo o que está dentro de uma pasta nova. O git lista a pasta (`?? src/nova/`), mas não os arquivos dela.
+- `herdado` passa `'novo'` ou `'ignorado'` para tudo o que está dentro de uma pasta nova ou ignorada. O git lista a pasta (`?? src/nova/`, `!! output/`), mas não os arquivos dela.
 - `IGNORAR` continua pulando `.git` e `node_modules`, inclusive fora de um repositório git.
 
 O módulo não tem acesso ao `fs` nem ao `child_process` do Node.js. Arquivos são lidos pelo `$.fs`, e programas rodam pelo `$.process`.
@@ -445,14 +447,14 @@ Se você tentar pôr um `Button` num lugar que não aceita, o Claude Code pula o
     <Text dimColor>{l.prefixo}</Text>
     {l.ehPasta ? (
       <Button key={`pasta:${l.caminho}`} plain onPress={() => alternarPasta($, l.caminho)}>
-        <Text bold color={l.git === 'novo' ? 'green' : 'blue'}>
+        <Text bold={l.git !== 'ignorado'} dimColor={l.git === 'ignorado'} color={l.git === 'novo' ? 'green' : 'blue'}>
           {l.estaAberta ? '▾ ' : '▸ '}{l.nome}/
         </Text>
         {l.git === 'mudou-dentro' && <Text color="yellow"> •</Text>}
       </Button>
     ) : (
       <Button key={`arquivo:${l.caminho}`} plain onPress={() => verArquivo($, l.caminho)}>
-        <Text color={l.git ? COR[l.git] : undefined}>{l.nome}</Text>
+        <Text dimColor={l.git === 'ignorado'} color={l.git && l.git !== 'ignorado' ? COR[l.git] : undefined}>{l.nome}</Text>
       </Button>
     )}
   </Box>
@@ -463,7 +465,7 @@ Se você tentar pôr um `Button` num lugar que não aceita, o Claude Code pula o
 - Cada linha é um `<Box>` (lado a lado, por padrão) com os traços da árvore em cinza (`dimColor`) e um **botão** com o nome.
 - **Cada botão precisa de um `key` só dele.** É o endereço que o terminal usa para achar o botão depois de redesenhar. O caminho já é único, e os prefixos `pasta:` e `arquivo:` evitam que um arquivo e o botão `atualizar` tenham o mesmo endereço.
 - Um `Button` aceita como filhos só texto e `<Text>`. Por isso o `•` é um segundo `<Text>`, e não um `<Box>`.
-- `COR` traduz o estado do git numa cor: `{ modificado: 'yellow', novo: 'green', 'mudou-dentro': 'yellow' }`.
+- `COR` traduz o estado do git numa cor: `{ modificado: 'yellow', novo: 'green', 'mudou-dentro': 'yellow' }`. Um item ignorado não tem cor própria: recebe `dimColor` (e a pasta perde o negrito, que o terminal não combina com o esmaecido).
 - O botão `Atualizar` tem `hotkey="r"`: com o painel em foco, a tecla `r` aperta o botão.
 - Clicar num arquivo chama `verArquivo` (passo 5f'), que abre a pré-visualização.
 
@@ -876,7 +878,7 @@ tests/botao.test.tsx:
 (pass) fora da tela cheia, no lugar do botão aparece a dica do /arvore
 
 tests/painel.test.tsx:
-(pass) esconde o que o .gitignore ignora e marca a pasta com mudanças
+(pass) mostra esmaecido o que o .gitignore ignora e marca a pasta com mudanças
 (pass) clicar numa pasta abre e fecha
 (pass) fora de um repositório git, mostra tudo menos .git e node_modules
 (pass) o git roda sem fsmonitor, sem gravar o índice e com tempo limite

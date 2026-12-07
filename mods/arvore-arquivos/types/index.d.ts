@@ -1,8 +1,8 @@
 // Contrato dos valores que o mod guarda em $.state.
 
-// O que o git diz de um item: modificado, novo (ainda fora do git)
+// O que o git diz de um item: modificado, novo (ainda fora do git), ignorado
 // ou, numa pasta, que há mudança em algum arquivo dentro dela.
-export type Git = 'modificado' | 'novo' | 'mudou-dentro'
+export type Git = 'modificado' | 'novo' | 'mudou-dentro' | 'ignorado'
 
 export type Linha = {
   prefixo: string      // os traços da árvore: "│   ├── "
