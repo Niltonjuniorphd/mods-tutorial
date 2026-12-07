@@ -42,6 +42,10 @@ declare module 'claude-code' {
       agentes: number
       avisoContexto: number // o último limite de contexto avisado (60, 80), ou 0
 
+      // A terceira linha.
+      modelo: string | null // o modelo da conversa principal, ou null antes da primeira leitura
+      esforco: string | null // o esforço do último pedido ('high'...), ou null antes dele ou em modelo sem esforço
+
       // O painel do /relatorio.
       relatorioAberto: boolean
       composicao: Parte[] // o que ocupa a janela de contexto agora, do maior para o menor

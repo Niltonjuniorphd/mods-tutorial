@@ -18,22 +18,45 @@ const curto = (n: number) =>
 const nivelAlto = (v: number, atencao: number, ruim: number): Nivel => (v >= ruim ? 'ruim' : v >= atencao ? 'atencao' : 'ok')
 const nivelBaixo = (v: number, atencao: number, ruim: number): Nivel => (v < ruim ? 'ruim' : v < atencao ? 'atencao' : 'ok')
 
+// A hora, no fuso da máquina, em que uma janela de uso reinicia: " (zera 17:00)".
+const reinicio = (iso: string | undefined) => (iso ? ` (zera ${hora(Date.parse(iso))})` : undefined)
+
 // Indicadores 1 e 2: quanto de uma janela de uso já foi gasto.
 // 'five_hour' é a janela de 5 horas (o "limite da sessão"); 'seven_day', a semanal.
 const indicadorJanela = (limites: SessionRateLimit[], kind: string, nome: string): Indicador => {
   const janela = limites.find(l => l.kind === kind)
   return janela
-    ? { nome, valor: `${janela.percentUsed}%`, nivel: nivelAlto(janela.percentUsed, ...LIMITES_JANELA) }
+    ? {
+        nome,
+        valor: `${janela.percentUsed}%`,
+        nivel: nivelAlto(janela.percentUsed, ...LIMITES_JANELA),
+        // Só a janela de 5h mostra a hora: a semanal reinicia em outro dia.
+        nota: kind === 'five_hour' ? reinicio(janela.resetsAt) : undefined,
+      }
     : { nome, valor: '--', nivel: null }
 }
 
-// Indicador 3: quantos tokens a janela de contexto está usando, do total disponível.
+// O contexto medido contra a janela de compactação, que pode ser menor que a janela do modelo
+// (a configurada com /autocompact, por exemplo). Sem essa janela, fica a do modelo.
+const naJanelaDeCompact = (ctx: SessionContextUsage, janela: number | undefined): SessionContextUsage =>
+  janela === undefined
+    ? ctx
+    : {
+        tokens: ctx.tokens,
+        window: janela,
+        percent: ctx.tokens === undefined ? undefined : Math.round((ctx.tokens / janela) * 100),
+      }
+
+// O tamanho de uma janela em milhões: 400000 -> "0.4M", 1000000 -> "1M".
+const emMilhoes = (n: number) => `${+(n / 1_000_000).toFixed(2)}M`
+
+// Indicador 3: quanto da janela de contexto está em uso, e o tamanho dela.
 const indicadorContexto = (ctx: SessionContextUsage): Indicador =>
   ctx.tokens === undefined
-    ? { nome: 'contexto', valor: `--/${curto(ctx.window)}`, nivel: null }
+    ? { nome: 'contexto', valor: `-- de ${emMilhoes(ctx.window)}`, nivel: null }
     : {
         nome: 'contexto',
-        valor: `${curto(ctx.tokens)}/${curto(ctx.window)} (${ctx.percent ?? 0}%)`,
+        valor: `${ctx.percent ?? 0}% de ${emMilhoes(ctx.window)}`,
         nivel: nivelAlto(ctx.percent ?? 0, ...LIMITES_CONTEXTO),
       }
 
@@ -102,6 +125,8 @@ const agentes = atom({ plugin: 'status-sessao', key: 'agentes' } as const, 0)
 const avisoContexto = atom({ plugin: 'status-sessao', key: 'avisoContexto' } as const, 0)
 const relatorioAberto = atom({ plugin: 'status-sessao', key: 'relatorioAberto' } as const, false)
 const composicao = atom({ plugin: 'status-sessao', key: 'composicao' } as const, [])
+const modelo = atom({ plugin: 'status-sessao', key: 'modelo' } as const, null)
+const esforco = atom({ plugin: 'status-sessao', key: 'esforco' } as const, null)
 
 const montar = (limites: SessionRateLimit[], ctx: SessionContextUsage) => [
   indicadorJanela(limites, 'five_hour', 'sessão'),
@@ -112,9 +137,13 @@ const montar = (limites: SessionRateLimit[], ctx: SessionContextUsage) => [
 // Lê os números atuais, guarda e devolve o custo: usado no início da sessão e depois de um /clear.
 // Também calcula a média do histórico, que a cor da tarefa usa: o /clear acabou de pôr uma tarefa nele.
 async function guardarAgora($: EngineInterface) {
-  const usage = await $.session.usage()
+  // 'summary' traz a janela de compactação (rawMaxTokens) estimando localmente: não chama a API.
+  const usage = await $.session.usage({ breakdown: 'summary' })
   const usd = usage.cost?.usd ?? null
-  await update($, medidas, () => montar(usage.rateLimits, usage.context))
+  const ctx = naJanelaDeCompact(usage.context, usage.context.breakdown?.rawMaxTokens)
+  await update($, medidas, () => montar(usage.rateLimits, ctx))
+  const nomeDoModelo = await $.session.model()
+  await update($, modelo, () => nomeDoModelo)
   await update($, custo, () => usd)
   const lista = await lerTarefas($).catch(() => [])
   await update($, mediaTarefas, () => (lista.length ? lista.reduce((s, t) => s + t.custo, 0) / lista.length : null))
@@ -173,16 +202,17 @@ async function guardarTarefa($: EngineInterface) {
   await $.store.set(CHAVE_TAREFAS, [...lista, tarefa].slice(-MAX_TAREFAS))
 }
 
-// Datas no fuso da máquina: "30/11 14:05".
+// Datas e horas no fuso da máquina: "30/11 14:05".
 const doisDigitos = (n: number) => String(n).padStart(2, '0')
 const dia = (ms: number) => {
   const d = new Date(ms)
   return `${doisDigitos(d.getDate())}/${doisDigitos(d.getMonth() + 1)}`
 }
-const diaHora = (ms: number) => {
+const hora = (ms: number) => {
   const d = new Date(ms)
-  return `${dia(ms)} ${doisDigitos(d.getHours())}:${doisDigitos(d.getMinutes())}`
+  return `${doisDigitos(d.getHours())}:${doisDigitos(d.getMinutes())}`
 }
+const diaHora = (ms: number) => `${dia(ms)} ${hora(ms)}`
 const nomeDaPasta = (p: string) => p.split('/').pop() || p
 const dolar = (n: number) => `$${n.toFixed(2)}`
 const pctOuTraco = (n: number | null) => (n === null ? '--' : `${n.toFixed(0)}%`)
@@ -211,6 +241,8 @@ async function fecharRelatorio($: EngineInterface) {
 // O $.state é da conversa: o /clear começa outra e os valores voltam ao inicial.
 // Esta variável do módulo sobrevive ao /clear e leva o início da tarefa para a conversa nova.
 let inicioDaProxima = 0
+// O esforço também atravessa o /clear: ele só é conhecido de novo no próximo pedido ao modelo.
+let ultimoEsforco: string | null = null
 
 export const register: Register = on => {
   // Ao iniciar a sessão (e a cada recarga do mod), guarda os valores atuais e registra o /relatorio.
@@ -226,21 +258,55 @@ export const register: Register = on => {
     if (e.source === 'clear') {
       const usd = await guardarAgora($)
       await update($, custoInicio, () => inicioDaTarefa(usd, inicioDaProxima))
+      await update($, esforco, () => ultimoEsforco)
     }
     return next(e)
   }).catch(($, e, next) => next(e)) // se o hook falhar, a conversa nova começa mesmo assim
 
   // O motor dispara 'session.measure' quando os números mudam (após cada turno).
   on('session.measure', async ($, e, next) => {
-    await update($, medidas, () => montar(e.rateLimits, e.context))
+    // O evento traz a janela do modelo; a de compactação vem da composição.
+    const janela = await $.session
+      .usage({ breakdown: 'summary' })
+      .then(u => u.context.breakdown?.rawMaxTokens)
+      .catch(() => undefined)
+    const ctx = naJanelaDeCompact(e.context, janela)
+    await update($, medidas, () => montar(e.rateLimits, ctx))
     await update($, custo, () => e.cost?.usd ?? null)
-    const pct = e.context.percent
+    const pct = ctx.percent
     if (pct !== undefined) {
       await update($, picoContexto, pico => Math.max(pico, pct))
       await avisarContexto($, pct)
     }
     return next(e)
   })
+
+  // Cada pedido ao modelo diz qual modelo e qual esforço vão nele. Os de subagentes não contam.
+  // 'turn.step' transmite a resposta aos pedaços: o hook é um gerador, e 'yield* next(e)' os repassa.
+  on('turn.step', async function* ($, e, next) {
+    if (!e.agentId) {
+      ultimoEsforco = e.effort === undefined ? null : String(e.effort)
+      await update($, modelo, () => e.model).catch(() => undefined) // o pedido segue mesmo assim
+      await update($, esforco, () => ultimoEsforco).catch(() => undefined)
+    }
+    return yield* next(e)
+  })
+
+  // Uma troca de modelo (/model) aparece na hora; o esforço do modelo novo só no próximo pedido.
+  on('classic.PostModelSwitch', async ($, e, next) => {
+    await guardarAgora($)
+    ultimoEsforco = null
+    await update($, modelo, () => e.to_model)
+    await update($, esforco, () => null)
+    return next(e)
+  }).catch(($, e, next) => next(e)) // se o hook falhar, a troca acontece mesmo assim
+
+  // O /autocompact muda a janela de compactação: relê os números depois dele.
+  on('command.run', { command: 'autocompact' }, async ($, e, next) => {
+    const r = await next(e)
+    await guardarAgora($).catch(() => undefined) // o comando já rodou: só o indicador atrasa
+    return r
+  }).catch(($, e, next) => next(e)) // se o hook falhar, o comando roda mesmo assim
 
   // Ao fim de cada turno, 'e.usage' traz os tokens de entrada: lidos do cache, gravados nele ou nenhum dos dois.
   // Só os turnos da conversa principal contam: um subagente (e.agentId) tem o cache e o contexto dele.
@@ -371,7 +437,7 @@ export const register: Register = on => {
 
   // A linha de dicas abaixo do prompt ("? for shortcuts", o modo de permissão...).
   // O hook devolve uma coluna: em cima, a linha do motor como ele a desenha (await next(e));
-  // embaixo, uma linha só dos indicadores. Assim a linha do motor pode crescer sem empurrá-los.
+  // embaixo, a linha dos indicadores e a do modelo. Assim a linha do motor pode crescer sem empurrá-las.
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
     const m = await read($, medidas)
     if (m.length === 0) return next(e)
@@ -400,6 +466,11 @@ export const register: Register = on => {
       <Box flexDirection="column">
         {await next(e)}
         <Text wrap="truncate-end">{trechos}</Text>
+        <Text wrap="truncate-end">
+          <Text color="suggestion">modelo</Text> {(await read($, modelo)) ?? '--'}
+          <Text dimColor>{' | '}</Text>
+          <Text color="suggestion">esforço</Text> {(await read($, esforco)) ?? '--'}
+        </Text>
       </Box>
     )
   })

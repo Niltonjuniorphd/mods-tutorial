@@ -24,7 +24,7 @@ const LIMITES = [
 // O motor de mentira: desenha a linha de dicas (com o 'tail', se houver), e responde
 // $.session.usage() com o custo que o teste guardar em `estado.usd`.
 // Devolve os avisos (toasts) que o mod mostrou e o relógio, que só anda quando o teste manda.
-function motor(on: Parameters<TestBody>[1], estado: { usd: number }, guardado: Record<string, unknown> = {}) {
+function motor(on: Parameters<TestBody>[1], estado: { usd: number; contexto?: typeof CONTEXTO; janela?: number }, guardado: Record<string, unknown> = {}) {
   const avisos: string[] = []
   on('ui.toast', (_, e) => {
     avisos.push(e.text)
@@ -35,6 +35,7 @@ function motor(on: Parameters<TestBody>[1], estado: { usd: number }, guardado: R
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.close', () => ({ value: undefined }))
   on('session.cwd', () => ({ value: '/home/ana/projeto' }))
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
   // O $.store do mod, num objeto que o teste lê depois.
   const store = { ...guardado }
   on('store.get', (_, e) => ({ value: store[e.key] }))
@@ -52,7 +53,9 @@ function motor(on: Parameters<TestBody>[1], estado: { usd: number }, guardado: R
   on('session.usage', (_, e) => ({
     value: {
       startedAt: 0,
-      context: e.breakdown ? { ...CONTEXTO, breakdown: COMPOSICAO } : CONTEXTO,
+      context: e.breakdown
+        ? { ...(estado.contexto ?? CONTEXTO), breakdown: { ...(COMPOSICAO as object), rawMaxTokens: estado.janela } }
+        : (estado.contexto ?? CONTEXTO),
       rateLimits: LIMITES,
       cost: { usd: estado.usd },
     },
@@ -101,7 +104,7 @@ test('mostra os cinco indicadores numa linha abaixo da linha de dicas', async ($
   } as never)
 
   expect(await linha($)).toBe(
-    'sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache-hit 86.6% (+150)',
+    'sessão 23% | semana 9% | contexto 21% de 0.2M | tarefa ~$0.38 | cache-hit 86.6% (+150)',
   )
 })
 
@@ -111,7 +114,7 @@ test('a linha de dicas do motor fica intacta, acima dos indicadores', async ($, 
 
   const [dicas, indicadores] = await textos($)
   expect(dicas?.text).toBe('? for shortcuts')
-  expect(indicadores?.text).toBe('sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache-hit --')
+  expect(indicadores?.text).toBe('sessão 23% | semana 9% | contexto 21% de 0.2M | tarefa ~$0.38 | cache-hit --')
 })
 
 test('nomes em azul; valores em verde, amarelo ou vermelho, como um semáforo', async ($, on) => {
@@ -134,7 +137,7 @@ test('nomes em azul; valores em verde, amarelo ou vermelho, como um semáforo', 
   expect(await cor($, 'cache-hit')).toBe('suggestion')
   expect(await cor($, '85%')).toBe('error')
   expect(await cor($, '9%')).toBe('success')
-  expect(await cor($, '130k/200k (65%)')).toBe('warning')
+  expect(await cor($, '65% de 0.2M')).toBe('warning')
   expect(await cor($, '60.0%')).toBe('warning')
   // Sem histórico de tarefas, o custo fica sem cor.
   expect(await cor($, '~$0.38')).toBeUndefined()
@@ -180,14 +183,6 @@ test('o custo da tarefa continua certo quando o motor zera o total no /clear', a
   expect(await linha($)).toContain('tarefa ~$2.50')
 })
 
-test('números perto de um milhão viram "M", não "1000k"', async ($, on) => {
-  motor(on, { usd: 0 })
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as never)
-  await $.session.measure({ context: { tokens: 999_950, window: 1_000_000, percent: 100 }, rateLimits: [], changed: ['context'] } as never)
-
-  expect(await linha($)).toContain('contexto 1M/1M (100%)')
-})
-
 // Um turno com os tokens de entrada: lidos do cache, gravados nele e sem cache.
 const turno = ($: Parameters<TestBody>[0], lido: number, gravado: number, agentId?: string) =>
   $.turn.complete({
@@ -206,6 +201,14 @@ test('o turno de um subagente não muda o cache-hit da conversa principal', asyn
   await turno($, 0, 50_000, 'agente-1') // o subagente começa do zero: nada lido do cache
 
   expect(await linha($)).toContain('cache-hit 99.0% (+10)')
+})
+
+test('números perto de um milhão viram "M", não "1000k"', async ($, on) => {
+  motor(on, { usd: 0 })
+  await iniciar($)
+  await turno($, 0, 999_950)
+
+  expect(await linha($)).toContain('(+1M)')
 })
 
 test('avisa uma vez ao passar de 60% e de 80% do contexto, e de novo depois de um /compact', async ($, on) => {
@@ -300,4 +303,62 @@ test('o /relatorio abre um painel com o contexto, a tarefa atual e o histórico'
   expect(await painel.find({ type: 'Text', text: /projeto\s+\$1\.25\s+8\s+97%\s+44%\s+1$/ })).toBeDefined()
   expect(await painel.find({ type: 'Text', text: /^projeto\s+1 tarefas\s+\$1\.25 · média \$1\.25$/ })).toBeDefined()
   await painel.unmount()
+})
+
+// A terceira linha: o modelo e o esforço.
+const linhaModelo = async ($: Parameters<TestBody>[0]) => (await textos($)).find(t => t.text.startsWith('modelo '))?.text
+
+// Um pedido ao modelo, lido até o fim da transmissão.
+async function pedir($: Parameters<TestBody>[0], model: string, effort: string, agentId?: string) {
+  const pedido = { turnId: 't', index: 0, model, effort, messageCount: 1, ...(agentId ? { agentId } : {}) }
+  for await (const _ of $.turn.step(pedido as never)) {
+    // os pedaços não importam aqui
+  }
+}
+
+test('a janela de 5h mostra a hora em que zera', async ($, on) => {
+  motor(on, { usd: 0 })
+  await iniciar($)
+  const reinicia = new Date(2026, 11, 7, 17, 5) // 17:05 no fuso da máquina
+  await $.session.measure({
+    context: CONTEXTO,
+    rateLimits: [
+      { kind: 'five_hour', percentUsed: 23, resetsAt: reinicia.toISOString() },
+      { kind: 'seven_day', percentUsed: 9, resetsAt: reinicia.toISOString() },
+    ],
+    changed: ['rateLimits'],
+  } as never)
+
+  expect(await linha($)).toContain('sessão 23% (zera 17:05) | semana 9% | contexto')
+})
+
+test('o contexto é medido contra a janela de compactação, não a do modelo', async ($, on) => {
+  const contexto = { tokens: 260_000, window: 1_000_000, percent: 26 }
+  const { avisos } = motor(on, { usd: 0, contexto, janela: 400_000 })
+  await iniciar($)
+  expect(await linha($)).toContain('contexto 65% de 0.4M')
+
+  await $.session.measure({ context: contexto, rateLimits: [], changed: ['context'] } as never)
+  expect(await linha($)).toContain('contexto 65% de 0.4M')
+  expect(avisos[0]).toContain('Contexto em 65%')
+})
+
+test('a terceira linha mostra o modelo e o esforço do último pedido da conversa principal', async ($, on) => {
+  motor(on, { usd: 0 })
+  on('turn.step', async function* (_, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [] } as never
+  })
+  on('classic.PostModelSwitch', () => ({}))
+  await iniciar($)
+  expect(await linhaModelo($)).toBe('modelo claude-sonnet-5-5 | esforço --')
+
+  await pedir($, 'claude-opus-5-5', 'high')
+  await pedir($, 'claude-haiku-5-5', 'low', 'agente-1')
+  expect(await linhaModelo($)).toBe('modelo claude-opus-5-5 | esforço high')
+
+  await limpar($) // o esforço atravessa o /clear
+  expect(await linhaModelo($)).toContain('esforço high')
+
+  await $.classic.PostModelSwitch({ from_model: 'claude-opus-5-5', to_model: 'claude-fable-5-2' } as never)
+  expect(await linhaModelo($)).toBe('modelo claude-fable-5-2 | esforço --')
 })

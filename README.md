@@ -51,10 +51,11 @@ Responda `y` para adicionar o marketplace e aperte Enter para o escopo **user**.
 
 ## Os indicadores do `status-sessao`
 
-O `status-sessao` acrescenta cinco indicadores numa linha própria, logo abaixo da linha de dicas do prompt:
+O `status-sessao` acrescenta duas linhas logo abaixo da linha de dicas do prompt: cinco indicadores numa, o modelo e o esforço na outra:
 
 ```
-sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache-hit 99.6% (+150)
+sessão 23% (zera 17:00) | semana 9% | contexto 10% de 0.4M | tarefa ~$0.38 | cache-hit 99.6% (+150)
+modelo claude-sonnet-5-5 | esforço medium
 ```
 
 Os nomes aparecem em azul e os valores coloridos como um semáforo: verde (ok), amarelo (atenção) e vermelho (ruim). Os limites de cada indicador estão no [capítulo 2](docs/02-indicadores-de-status.md).
@@ -67,7 +68,7 @@ Eles servem para administrar o consumo de tokens num fluxo de trabalho em que ca
 |-----------|------------|-------------|-------------|
 | `sessão 23%` | quanto da janela de uso de 5 horas da assinatura já foi gasto | `rateLimits`, item `five_hour` | quando a janela sobe um ponto inteiro |
 | `semana 9%` | quanto da janela de uso semanal (7 dias) já foi gasto | `rateLimits`, item `seven_day` | quando a janela sobe um ponto inteiro |
-| `contexto 41.2k/200k (21%)` | tokens que a conversa ocupa agora, do tamanho da janela de contexto do modelo | `context.tokens`, `context.window`, `context.percent` | depois de cada resposta |
+| `contexto 10% de 0.4M` | quanto da janela de compactação (`/autocompact`) a conversa ocupa agora, e o tamanho dela | `context.tokens`, `context.breakdown.rawMaxTokens` | depois de cada resposta |
 | `tarefa ~$0.38` | custo estimado da tarefa atual, desde o último `/clear` | `cost.usd` (o total do `/cost`) menos o total no último `/clear` | quando o custo cresce; volta a `~$0.00` no `/clear` |
 | `cache-hit 99.6%` | parte da entrada do último turno que veio do cache de prompt | `turn.complete`: `cache_read_input_tokens` ÷ (`input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`) | no fim de cada turno; volta a `--` no `/clear` |
 | `(+150)` | tokens que o último turno gravou no cache (some quando não gravou nada) | `turn.complete`: `cache_creation_input_tokens` | no fim de cada turno; some no `/clear` |
@@ -75,6 +76,8 @@ Eles servem para administrar o consumo de tokens num fluxo de trabalho em que ca
 `--` quer dizer que o número ainda não existe: antes da primeira resposta, logo depois de um `/clear` ou, para `sessão` e `semana`, fora de uma assinatura.
 
 ### Como os valores são calculados
+
+A hora entre parênteses em `sessão` é quando a janela de 5 horas zera (`resetsAt`). A linha `modelo | esforço` mostra o modelo da conversa principal e o esforço do último pedido a ele (`--` antes do primeiro).
 
 - **sessão, semana e contexto** são os mesmos números que a status line do Claude Code usa. O mod os pede com `$.session.usage()` ao iniciar e os recebe prontos no evento `session.measure`, que o Claude Code dispara quando eles mudam.
 - **tarefa** usa o custo total da sessão, o mesmo do `/cost`. Um `/clear` dispara o evento `session.end` com `reason: 'clear'`. Nesse momento o mod guarda o total como início da tarefa, e o indicador mostra o total atual menos esse início. Se o Claude Code zerar o total no `/clear`, o total fica menor que o início guardado, e o mod mostra o total como está.

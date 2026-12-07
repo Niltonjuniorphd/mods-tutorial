@@ -1,10 +1,11 @@
 # 2. Indicadores de status abaixo do prompt
 
-Neste capítulo você vai construir o mod [`status-sessao`](../mods/status-sessao). Ele acrescenta cinco indicadores numa linha própria, logo abaixo da linha de dicas que o Claude Code já desenha abaixo do prompt (a do `? for shortcuts` e do modo de permissão). Os indicadores são separados entre si por `|`, com o nome em azul e o valor colorido como um semáforo:
+Neste capítulo você vai construir o mod [`status-sessao`](../mods/status-sessao). Ele acrescenta duas linhas (cinco indicadores numa, o modelo e o esforço na outra), logo abaixo da linha de dicas que o Claude Code já desenha abaixo do prompt (a do `? for shortcuts` e do modo de permissão). Os indicadores são separados entre si por `|`, com o nome em azul e o valor colorido como um semáforo:
 
 ```
 ? for shortcuts
-sessão 23% | semana 9% | contexto 41.2k/200k (21%) | tarefa ~$0.38 | cache-hit 99.6% (+150)
+sessão 23% (zera 17:00) | semana 9% | contexto 10% de 0.4M | tarefa ~$0.38 | cache-hit 99.6% (+150)
+modelo claude-sonnet-5-5 | esforço medium
 ```
 
 | Indicador | Verde (ok) | Amarelo (atenção) | Vermelho (ruim) |
@@ -18,11 +19,13 @@ Um valor `--` fica sem cor, e a `tarefa` também, enquanto não há tarefas ante
 
 Numa linha própria, os indicadores não são empurrados nem cortados quando a linha de dicas cresce (`esc to interrupt`, o modo de permissão, as pílulas de tarefas em segundo plano).
 
-1. **sessão**: quanto da janela de uso de 5 horas da sua assinatura já foi gasto.
+1. **sessão**: quanto da janela de uso de 5 horas da sua assinatura já foi gasto. Entre parênteses, a hora (no fuso da máquina) em que a janela zera.
 2. **semana**: quanto da janela de uso semanal (7 dias) já foi gasto.
-3. **contexto**: quantos tokens a conversa ocupa na janela de contexto do modelo, do total disponível.
+3. **contexto**: quanto da janela de compactação a conversa ocupa, em %, e o tamanho da janela em milhões de tokens. É a janela em que o Claude Code compacta a conversa, que pode ser menor que a do modelo: `/autocompact 400k` a põe em 400 mil tokens.
 4. **tarefa**: quanto a tarefa atual custou desde o último `/clear`, em dólares. É uma estimativa (por isso o `~`): em assinatura, é o quanto o mesmo uso custaria na API, não o que você paga. Serve para comparar uma tarefa com outra: tarefas parecidas com custos muito diferentes pedem atenção.
 5. **cache-hit**: quanto da entrada do último turno veio do cache de prompt, que custa uma fração do preço normal. Entre parênteses, quantos tokens o turno gravou no cache (`+150`, `+18k`); sem gravação, os parênteses somem. Perto de 100% é o normal no meio de uma tarefa. Um número baixo quer dizer que o contexto foi pago de novo por inteiro: depois de uma pausa de mais de 5 minutos, de uma troca de modelo no meio da tarefa ou logo depois de um `/clear`.
+
+Na terceira linha, **modelo** é o modelo da conversa principal, e **esforço** é o nível de raciocínio enviado no último pedido a ele. Antes do primeiro pedido, e logo depois de uma troca de modelo, o esforço é `--`. Uma mudança com `/effort` aparece no pedido seguinte.
 
 Os indicadores mostram o agora. Para avaliar o seu jeito de trabalhar (economia de tokens, cuidado com o contexto, custo de cada tarefa), o mod também guarda o passado e avisa na hora certa (Passo 5):
 
@@ -61,10 +64,10 @@ O `tsconfig.json` tem uma linha só, `{ "extends": "./.claude-plugin/types/tscon
 ```json
 {
   "name": "status-sessao",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "author": { "name": "Nilton" },
   "license": "MIT",
-  "description": "Mostra numa linha abaixo da linha de dicas do prompt o uso da sessão (limite de 5h), o uso semanal, o uso da janela de contexto, o custo da tarefa desde o /clear e o cache-hit; avisa quando o contexto enche ou o cache expira; /relatorio abre um painel com a composição do contexto e o histórico de custo das tarefas.",
+  "description": "Mostra numa linha abaixo da linha de dicas do prompt o uso da sessão (limite de 5h) e a hora em que zera, o uso semanal, o uso da janela de compactação, o custo da tarefa desde o /clear e o cache-hit, e noutra linha o modelo e o esforço; avisa quando o contexto enche ou o cache expira; /relatorio abre um painel com a composição do contexto e o histórico de custo das tarefas.",
   "types": "./types/index.d.ts"
 }
 ```
@@ -130,6 +133,10 @@ declare module 'claude-code' {
       agentes: number
       avisoContexto: number // o último limite de contexto avisado (60, 80), ou 0
 
+      // A terceira linha.
+      modelo: string | null // o modelo da conversa principal, ou null antes da primeira leitura
+      esforco: string | null // o esforço do último pedido ('high'...), ou null antes dele ou em modelo sem esforço
+
       // O painel do /relatorio.
       relatorioAberto: boolean
       composicao: Parte[] // o que ocupa a janela de contexto agora, do maior para o menor
@@ -151,7 +158,7 @@ O arquivo completo está em [`mods/status-sessao/hooks/register.tsx`](../mods/st
 `$.session.usage()` devolve os mesmos números que a status line do Claude Code usa:
 
 ```ts
-const usage = await $.session.usage()
+const usage = await $.session.usage({ breakdown: 'summary' })
 ```
 
 | Campo | Significado |
@@ -159,7 +166,8 @@ const usage = await $.session.usage()
 | `context.tokens` | tokens que a conversa ocupa agora (vazio antes da primeira resposta) |
 | `context.window` | tamanho da janela de contexto do modelo |
 | `context.percent` | `tokens / window` em %, de 0 a 100 |
-| `rateLimits` | lista de janelas de uso. Cada uma tem `kind` (`five_hour`, `seven_day`) e `percentUsed` |
+| `context.breakdown.rawMaxTokens` | a janela de compactação, que o mod usa no lugar de `window`. Só vem quando a chamada pede `breakdown` (Passo 5b) |
+| `rateLimits` | lista de janelas de uso. Cada uma tem `kind` (`five_hour`, `seven_day`), `percentUsed` e `resetsAt`, a hora em que zera |
 | `cost.usd` | custo total da sessão em dólares, o mesmo que `/cost` mostra. É uma estimativa, não a cobrança |
 
 A lista `rateLimits` fica vazia se você não usa uma assinatura ou se nenhuma resposta chegou ainda. Por isso o mod mostra `--` nesses casos.
@@ -193,19 +201,38 @@ const COR = { ok: 'success', atencao: 'warning', ruim: 'error' } as const
 const nivelAlto = (v: number, atencao: number, ruim: number): Nivel => (v >= ruim ? 'ruim' : v >= atencao ? 'atencao' : 'ok')
 const nivelBaixo = (v: number, atencao: number, ruim: number): Nivel => (v < ruim ? 'ruim' : v < atencao ? 'atencao' : 'ok')
 
+const reinicio = (iso: string | undefined) => (iso ? ` (zera ${hora(Date.parse(iso))})` : undefined)
+
 const indicadorJanela = (limites: SessionRateLimit[], kind: string, nome: string): Indicador => {
   const janela = limites.find(l => l.kind === kind)
   return janela
-    ? { nome, valor: `${janela.percentUsed}%`, nivel: nivelAlto(janela.percentUsed, ...LIMITES_JANELA) }
+    ? {
+        nome,
+        valor: `${janela.percentUsed}%`,
+        nivel: nivelAlto(janela.percentUsed, ...LIMITES_JANELA),
+        // Só a janela de 5h mostra a hora: a semanal reinicia em outro dia.
+        nota: kind === 'five_hour' ? reinicio(janela.resetsAt) : undefined,
+      }
     : { nome, valor: '--', nivel: null }
 }
 
+const naJanelaDeCompact = (ctx: SessionContextUsage, janela: number | undefined): SessionContextUsage =>
+  janela === undefined
+    ? ctx
+    : {
+        tokens: ctx.tokens,
+        window: janela,
+        percent: ctx.tokens === undefined ? undefined : Math.round((ctx.tokens / janela) * 100),
+      }
+
+const emMilhoes = (n: number) => `${+(n / 1_000_000).toFixed(2)}M`
+
 const indicadorContexto = (ctx: SessionContextUsage): Indicador =>
   ctx.tokens === undefined
-    ? { nome: 'contexto', valor: `--/${curto(ctx.window)}`, nivel: null }
+    ? { nome: 'contexto', valor: `-- de ${emMilhoes(ctx.window)}`, nivel: null }
     : {
         nome: 'contexto',
-        valor: `${curto(ctx.tokens)}/${curto(ctx.window)} (${ctx.percent ?? 0}%)`,
+        valor: `${ctx.percent ?? 0}% de ${emMilhoes(ctx.window)}`,
         nivel: nivelAlto(ctx.percent ?? 0, ...LIMITES_CONTEXTO),
       }
 
@@ -239,7 +266,10 @@ São funções comuns, sem nada do Claude Code. Cada indicador vira um objeto `{
 - **`LIMITES_JANELA`, `LIMITES_CONTEXTO`, `CACHE_BOM`, `CACHE_RUIM`** são os limites do semáforo. Os do contexto e do cache são os mesmos dos avisos (Passo 5c). O `as const` faz o TypeScript saber que a lista tem exatamente dois números, e então `...LIMITES_JANELA` pode preencher os dois últimos argumentos de `nivelAlto`.
 - **`COR`** traduz o nível para uma cor do tema do Claude Code: `success` (verde), `warning` (amarelo) e `error` (vermelho). Uma chave do tema acompanha o tema escolhido em `/theme`, claro ou escuro. Uma cor bruta como `'green'` também é aceita, mas fica igual em qualquer tema.
 - **`nivelAlto`** e **`nivelBaixo`** são o semáforo. `nivelAlto(85, 50, 80)` dá `'ruim'`: acima do limite de atenção é amarelo, acima do limite ruim é vermelho. `nivelBaixo` é o contrário, para o cache-hit, em que o ruim é o valor baixo.
-- **`indicadorJanela`** serve para as duas janelas de uso: recebe a lista, o `kind` que procura e o nome que aparece na tela. `indicadorJanela(limites, 'five_hour', 'sessão')` dá `{ nome: 'sessão', valor: '23%', nivel: 'ok' }`. Sem a janela na lista, o valor é `--` e o nível é `null`, sem cor.
+- **`reinicio`** transforma `resetsAt`, uma data em ISO 8601, em ` (zera 17:00)`. `Date.parse` lê a data, e `hora` (a mesma das datas do relatório) a escreve no fuso da máquina.
+- **`emMilhoes`** escreve o tamanho da janela em milhões (`0.4M`, `1M`). O indicador mostra só a porcentagem e esse tamanho, para a linha ficar curta.
+- **`naJanelaDeCompact`** troca a janela do modelo pela de compactação e refaz a porcentagem. Até a 0.7.0 o mod usava `context.window`: num modelo com janela de 1M compactando em 400k, o indicador mostrava menos da metade do uso real. As cores e os avisos usam a porcentagem nova.
+- **`indicadorJanela`** serve para as duas janelas de uso: recebe a lista, o `kind` que procura e o nome que aparece na tela. `indicadorJanela(limites, 'five_hour', 'sessão')` dá `{ nome: 'sessão', valor: '23%', nivel: 'ok' }`. Só a de 5 horas ganha a nota com a hora: a semanal reinicia em outro dia. Sem a janela na lista, o valor é `--` e o nível é `null`, sem cor.
 - **`indicadorTarefa`** subtrai do custo total o início da tarefa. O `Math.max(0, ...)` impede um valor negativo. A cor compara o gasto com `media`, o custo médio das tarefas do histórico (Passo 5a). Uma tarefa custa diferente de outra conforme o trabalho, então não existe um limite fixo em dólares que sirva para todo mundo: a comparação com o seu próprio histórico diz se esta tarefa está saindo mais cara que o seu normal. Sem histórico, `media` é `null` e `!media` deixa o valor sem cor.
 - **`inicioDaTarefa`** decide onde a tarefa começa, uma vez só, logo depois do `/clear`. Se o total lido nessa hora é *menor* que o total do fim da tarefa anterior, o Claude Code zerou o total no `/clear`, e a tarefa começa do zero. Senão, ela começa no total do fim da anterior. Até a 0.5.2 essa comparação ficava em `indicadorTarefa` e era refeita a cada desenho. Com o total zerado, ela dava certo só até a tarefa nova passar do custo da anterior: daí em diante a conta voltava a subtrair o início antigo.
 - **`indicadorCache`** põe o `(+Nk)` em `nota`, que é desenhada apagada depois do valor, só quando o turno gravou alguma coisa: `0` é falso em JavaScript, então `gravado ? ... : undefined` some com os parênteses tanto para `0` quanto para `null`.
@@ -257,6 +287,8 @@ const custoInicio = atom({ plugin: 'status-sessao', key: 'custoInicio' } as cons
 const cache = atom({ plugin: 'status-sessao', key: 'cache' } as const, null)
 const gravado = atom({ plugin: 'status-sessao', key: 'gravado' } as const, null)
 const mediaTarefas = atom({ plugin: 'status-sessao', key: 'mediaTarefas' } as const, null)
+const modelo = atom({ plugin: 'status-sessao', key: 'modelo' } as const, null)
+const esforco = atom({ plugin: 'status-sessao', key: 'esforco' } as const, null)
 
 const montar = (limites: SessionRateLimit[], ctx: SessionContextUsage) => [
   indicadorJanela(limites, 'five_hour', 'sessão'),
@@ -275,7 +307,7 @@ O Passo 5 acrescenta mais átomos, um para cada chave nova do contrato, escritos
 
 `custo`, `custoInicio`, `cache`, `gravado` e `mediaTarefas` guardam números, não indicadores prontos: `tarefa` e `cache-hit` são montados na hora do desenho. Assim, quando um `/clear` muda o início da tarefa, a linha mostra `tarefa ~$0.00` na hora, sem esperar os próximos números.
 
-### 4d. Os seis hooks dos indicadores
+### 4d. Os hooks dos indicadores
 
 Algumas linhas destes hooks servem ao Passo 5 e são explicadas lá; os itens depois do código dizem quais.
 
@@ -283,9 +315,13 @@ Algumas linhas destes hooks servem ao Passo 5 e são explicadas lá; os itens de
 // Lê os números atuais, guarda e devolve o custo: usado no início da sessão e depois de um /clear.
 // Também calcula a média do histórico, que a cor da tarefa usa: o /clear acabou de pôr uma tarefa nele.
 async function guardarAgora($: EngineInterface) {
-  const usage = await $.session.usage()
+  // 'summary' traz a janela de compactação (rawMaxTokens) estimando localmente: não chama a API.
+  const usage = await $.session.usage({ breakdown: 'summary' })
   const usd = usage.cost?.usd ?? null
-  await update($, medidas, () => montar(usage.rateLimits, usage.context))
+  const ctx = naJanelaDeCompact(usage.context, usage.context.breakdown?.rawMaxTokens)
+  await update($, medidas, () => montar(usage.rateLimits, ctx))
+  const nomeDoModelo = await $.session.model()
+  await update($, modelo, () => nomeDoModelo)
   await update($, custo, () => usd)
   const lista = await lerTarefas($).catch(() => [])
   await update($, mediaTarefas, () => (lista.length ? lista.reduce((s, t) => s + t.custo, 0) / lista.length : null))
@@ -299,6 +335,8 @@ async function guardarAgora($: EngineInterface) {
 // O $.state é da conversa: o /clear começa outra e os valores voltam ao inicial.
 // Esta variável do módulo sobrevive ao /clear e leva o início da tarefa para a conversa nova.
 let inicioDaProxima = 0
+// O esforço também atravessa o /clear: ele só é conhecido de novo no próximo pedido ao modelo.
+let ultimoEsforco: string | null = null
 
 export const register: Register = on => {
   // Ao iniciar a sessão (e a cada recarga do mod), guarda os valores atuais e registra o /relatorio.
@@ -314,21 +352,55 @@ export const register: Register = on => {
     if (e.source === 'clear') {
       const usd = await guardarAgora($)
       await update($, custoInicio, () => inicioDaTarefa(usd, inicioDaProxima))
+      await update($, esforco, () => ultimoEsforco)
     }
     return next(e)
   }).catch(($, e, next) => next(e)) // se o hook falhar, a conversa nova começa mesmo assim
 
   // O motor dispara 'session.measure' quando os números mudam (após cada turno).
   on('session.measure', async ($, e, next) => {
-    await update($, medidas, () => montar(e.rateLimits, e.context))
+    // O evento traz a janela do modelo; a de compactação vem da composição.
+    const janela = await $.session
+      .usage({ breakdown: 'summary' })
+      .then(u => u.context.breakdown?.rawMaxTokens)
+      .catch(() => undefined)
+    const ctx = naJanelaDeCompact(e.context, janela)
+    await update($, medidas, () => montar(e.rateLimits, ctx))
     await update($, custo, () => e.cost?.usd ?? null)
-    const pct = e.context.percent
+    const pct = ctx.percent
     if (pct !== undefined) {
       await update($, picoContexto, pico => Math.max(pico, pct))
       await avisarContexto($, pct)
     }
     return next(e)
   })
+
+  // Cada pedido ao modelo diz qual modelo e qual esforço vão nele. Os de subagentes não contam.
+  // 'turn.step' transmite a resposta aos pedaços: o hook é um gerador, e 'yield* next(e)' os repassa.
+  on('turn.step', async function* ($, e, next) {
+    if (!e.agentId) {
+      ultimoEsforco = e.effort === undefined ? null : String(e.effort)
+      await update($, modelo, () => e.model).catch(() => undefined) // o pedido segue mesmo assim
+      await update($, esforco, () => ultimoEsforco).catch(() => undefined)
+    }
+    return yield* next(e)
+  })
+
+  // Uma troca de modelo (/model) aparece na hora; o esforço do modelo novo só no próximo pedido.
+  on('classic.PostModelSwitch', async ($, e, next) => {
+    await guardarAgora($)
+    ultimoEsforco = null
+    await update($, modelo, () => e.to_model)
+    await update($, esforco, () => null)
+    return next(e)
+  }).catch(($, e, next) => next(e)) // se o hook falhar, a troca acontece mesmo assim
+
+  // O /autocompact muda a janela de compactação: relê os números depois dele.
+  on('command.run', { command: 'autocompact' }, async ($, e, next) => {
+    const r = await next(e)
+    await guardarAgora($).catch(() => undefined) // o comando já rodou: só o indicador atrasa
+    return r
+  }).catch(($, e, next) => next(e)) // se o hook falhar, o comando roda mesmo assim
 
   // Ao fim de cada turno, 'e.usage' traz os tokens de entrada: lidos do cache, gravados nele ou nenhum dos dois.
   // Só os turnos da conversa principal contam: um subagente (e.agentId) tem o cache e o contexto dele.
@@ -366,7 +438,7 @@ export const register: Register = on => {
 
   // A linha de dicas abaixo do prompt ("? for shortcuts", o modo de permissão...).
   // O hook devolve uma coluna: em cima, a linha do motor como ele a desenha (await next(e));
-  // embaixo, uma linha só dos indicadores. Assim a linha do motor pode crescer sem empurrá-los.
+  // embaixo, a linha dos indicadores e a do modelo. Assim a linha do motor pode crescer sem empurrá-las.
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
     const m = await read($, medidas)
     if (m.length === 0) return next(e)
@@ -395,6 +467,11 @@ export const register: Register = on => {
       <Box flexDirection="column">
         {await next(e)}
         <Text wrap="truncate-end">{trechos}</Text>
+        <Text wrap="truncate-end">
+          <Text color="suggestion">modelo</Text> {(await read($, modelo)) ?? '--'}
+          <Text dimColor>{' | '}</Text>
+          <Text color="suggestion">esforço</Text> {(await read($, esforco)) ?? '--'}
+        </Text>
       </Box>
     )
   })
@@ -407,10 +484,13 @@ Entre o `session.end` e o `ui.render` o arquivo tem mais hooks (`session.compact
 
 - **`session.start`** roda quando a sessão começa e a cada recarga do mod. O hook *pede* os números com `$.session.usage()` e os guarda (`guardarAgora`). `guardarAgora` também calcula `mediaTarefas`, o custo médio das tarefas do histórico, para a cor de `tarefa`. Como ela roda de novo depois de cada `/clear`, a média já inclui a tarefa que o `/clear` acabou de encerrar. O `.catch(() => [])` deixa a média de fora se o `$.store` falhar, em vez de impedir os indicadores. As outras duas linhas registram o `/relatorio` e conferem se o painel dele ainda existe (Passo 5b).
 - **`classic.SessionStart`** é o evento `SessionStart` dos hooks clássicos (os do `settings.json`), que um mod também pode ouvir. Depois de um `/clear`, ele chega com `e.source === 'clear'`. É a única forma de o mod saber que a conversa nova começou, porque o `session.start` não roda de novo. O `.catch` deixa a conversa nova começar mesmo se o hook falhar: sem ele, o `validate` avisa `gating hook without .catch`. Veja o quadro abaixo.
-- **`session.measure`** é disparado pelo Claude Code quando os números mudam: depois de cada turno, quando uma janela de uso sobe um ponto inteiro ou quando o custo cresce. Os números já chegam em `e`, então o hook não precisa pedir nada.
+- **`session.measure`** é disparado pelo Claude Code quando os números mudam: depois de cada turno, quando uma janela de uso sobe um ponto inteiro ou quando o custo cresce. Os números já chegam em `e`; o hook só pede a janela de compactação, que o evento não traz.
+- **`turn.step`** roda antes de cada pedido ao modelo, e `e` traz o `model` e o `effort` que vão nele. É a fonte do esforço realmente usado: o `settings.json` pode dizer uma coisa e a sessão usar outra. A resposta chega aos pedaços, então o hook é um gerador (`async function*`), e `yield* next(e)` repassa os pedaços. `ultimoEsforco`, uma variável do módulo, leva o valor através do `/clear`.
+- **`classic.PostModelSwitch`** roda depois de uma troca de modelo. O mod mostra o modelo novo (`e.to_model`), relê a janela de compactação, que pode mudar com o modelo, e apaga o esforço.
+- **`command.run` em `autocompact`** deixa o comando do Claude Code rodar (`next(e)`) e relê os números, para o total do `contexto` mudar na hora.
 - **`turn.complete`** roda no fim de cada turno e guarda a taxa de acerto do cache e os tokens gravados (`cache_creation_input_tokens`). `e.usage` pode faltar (um turno interrompido antes da resposta, por exemplo), por isso o `if`. O evento também chega no fim de cada turno de um **subagente**, com `e.agentId`. Um subagente começa com o contexto vazio, então o cache-hit dele é baixo e diz nada sobre a sua conversa. Até a 0.5.3 o mod não fazia essa distinção, e um subagente fazia o indicador cair para perto de 0%. O `!e.agentId` deixa esses turnos de fora. As somas (`turnos`, `entrada`, `lidoDoCache`) e o aviso de cache expirado são do Passo 5.
 - **`session.end`** roda quando a conversa termina. Um `/clear` chega aqui com `e.reason === 'clear'`. O hook guarda o custo daquele momento como início da próxima tarefa e apaga os números de cache do turno anterior. A primeira linha, `guardarTarefa`, vale para qualquer fim (Passo 5a).
-- **`ui.render` em `PromptHint`** é chamado quando o Claude Code desenha a linha de dicas abaixo do prompt. O hook devolve uma árvore própria: um `Box` em coluna (`flexDirection="column"`) com duas linhas. A primeira é `await next(e)`, a linha de dicas exatamente como o Claude Code (e qualquer mod abaixo deste) a desenharia; ela continua mudando sozinha (`esc to interrupt` durante um turno, o modo de permissão). A segunda é um `Text` com os indicadores. `Box` e `Text` vêm de `$.ui.resolve(e)`, a tabela de elementos da superfície que está desenhando. Antes dos primeiros números, `medidas` é `[]` e o hook passa `e` sem mudança.
+- **`ui.render` em `PromptHint`** é chamado quando o Claude Code desenha a linha de dicas abaixo do prompt. O hook devolve uma árvore própria: um `Box` em coluna (`flexDirection="column"`) com três linhas. A primeira é `await next(e)`, a linha de dicas exatamente como o Claude Code (e qualquer mod abaixo deste) a desenharia; ela continua mudando sozinha (`esc to interrupt` durante um turno, o modo de permissão). A segunda é um `Text` com os indicadores, e a terceira, um `Text` com o modelo e o esforço. `Box` e `Text` vêm de `$.ui.resolve(e)`, a tabela de elementos da superfície que está desenhando. Antes dos primeiros números, `medidas` é `[]` e o hook passa `e` sem mudança.
 - **`lista`** junta os três indicadores guardados com `tarefa` e `cache-hit`, montados agora. `compact` e `agentes` entram só quando há algum (Passo 5d), com `nivel: null`: são contagens, sem um "bom" ou "ruim".
 - **`trechos`** transforma cada indicador em pedaços: o `|` apagado (`dimColor`) antes de todos menos o primeiro, o nome num `Text` com `color="suggestion"` (o azul do tema), um espaço, o valor num `Text` com a cor do nível (ou sem `Text`, sem cor, quando `nivel` é `null`) e a nota apagada. `flatMap` junta os pedaços de todos os indicadores numa lista só, que vira os filhos de um `Text`. Um `Text` dentro de outro continua na mesma linha: é assim que uma linha tem várias cores. Se a janela for estreita, `wrap="truncate-end"` corta o fim em vez de quebrar em duas linhas.
 
@@ -578,12 +658,14 @@ claude --plugin-dir mods/status-sessao
 O `validate` deve listar:
 
 ```
-./register.tsx hooks: session.start, classic.SessionStart, session.measure, turn.complete, session.compact, agent.spawn, session.end, command.run{command=relatorio}, ui.close, ui.render{component=Pane, requestId=relatorio} (default matcher key: plugin), ui.render{component=PromptHint}
+./register.tsx hooks: session.start, classic.SessionStart, session.measure, turn.step, classic.PostModelSwitch, command.run{command=autocompact}, turn.complete, session.compact, agent.spawn, session.end, command.run{command=relatorio}, ui.close, ui.render{component=Pane, requestId=relatorio} (default matcher key: plugin), ui.render{component=PromptHint}
 ./register.tsx gating hook with .catch: classic.SessionStart
+./register.tsx gating hook with .catch: classic.PostModelSwitch
+./register.tsx gating hook with .catch: command.run{command=autocompact}
 ./register.tsx gating hook with .catch: session.compact
 ./register.tsx gating hook with .catch: agent.spawn
 ./register.tsx gating hook with .catch: ui.close
-./register.tsx calls: $.clock.now (via guardarAgora, tarefaAtual), $.command.register, $.session.cwd (via tarefaAtual), $.session.usage (via guardarAgora, lerComposicao), $.state.get, $.state.set, $.store.get (via lerTarefas), $.store.set (via guardarTarefa), $.ui.close (via fecharRelatorio), $.ui.open (via abrirRelatorio), $.ui.panes, $.ui.resolve, $.ui.toast
+./register.tsx calls: $.clock.now (via guardarAgora, tarefaAtual), $.command.register, $.session.cwd (via tarefaAtual), $.session.model (via guardarAgora), $.session.usage, $.state.get, $.state.set, $.store.get (via lerTarefas), $.store.set (via guardarTarefa), $.ui.close (via fecharRelatorio), $.ui.open (via abrirRelatorio), $.ui.panes, $.ui.resolve, $.ui.toast
 ./register.tsx state writes: status-sessao.agentes, status-sessao.avisoContexto, status-sessao.cache, ...
 ./register.tsx state reads: status-sessao.agentes, status-sessao.avisoContexto, status-sessao.cache, ...
 ```
@@ -596,7 +678,7 @@ Na sessão aberta, mande qualquer mensagem. Quando a resposta terminar, os núme
 
 ### Os testes
 
-`tests/indicadores.test.tsx` faz o papel do motor: responde `$.session.usage()`, desenha a linha de dicas (`? for shortcuts`) e dispara os eventos (`$.session.measure`, `$.turn.complete`, `$.session.end`, `$.classic.SessionStart`, `$.session.compact` e `$.agent.spawn`). Dois testes simulam o `/clear`, um com o total mantido e outro com o total zerado.
+`tests/indicadores.test.tsx` faz o papel do motor: responde `$.session.usage()`, desenha a linha de dicas (`? for shortcuts`) e dispara os eventos (`$.session.measure`, `$.turn.complete`, `$.session.end`, `$.classic.SessionStart`, `$.session.compact`, `$.agent.spawn`, `$.turn.step` e `$.classic.PostModelSwitch`). Dois testes simulam o `/clear`, um com o total mantido e outro com o total zerado.
 
 O motor de mentira também responde as chamadas do Passo 5. Os avisos vão para uma lista, que o teste confere. O `$.store` é um objeto comum, que o teste lê depois do `/clear`. O relógio vem de `mock.clock(on, { now })`, que começa na hora dada e só anda com `relogio.advance(ms)`:
 
@@ -631,18 +713,21 @@ tests/indicadores.test.tsx:
 (pass) a cor da tarefa compara o custo com a média do histórico
 (pass) o custo da tarefa recomeça no /clear quando o motor não zera o total
 (pass) o custo da tarefa continua certo quando o motor zera o total no /clear
-(pass) números perto de um milhão viram "M", não "1000k"
 (pass) o turno de um subagente não muda o cache-hit da conversa principal
+(pass) números perto de um milhão viram "M", não "1000k"
 (pass) avisa uma vez ao passar de 60% e de 80% do contexto, e de novo depois de um /compact
 (pass) avisa quando o cache expira entre dois turnos
 (pass) compactações e subagentes aparecem na linha só quando existem
 (pass) no /clear a tarefa vai para o histórico; uma sessão sem turnos não
 (pass) o /relatorio abre um painel com o contexto, a tarefa atual e o histórico
+(pass) a janela de 5h mostra a hora em que zera
+(pass) o contexto é medido contra a janela de compactação, não a do modelo
+(pass) a terceira linha mostra o modelo e o esforço do último pedido da conversa principal
 ```
 
 ## Para experimentar
 
-- Mostre quando a janela semanal recomeça: cada item de `rateLimits` tem `resetsAt`, uma data em ISO 8601.
+- Mostre também quando a janela semanal recomeça, com o dia e a hora (`diaHora`).
 - Troque `LIMITES_CONTEXTO` por `[50, 70, 90]` e veja os avisos chegarem mais cedo.
 - Acrescente ao relatório o custo médio por turno de cada tarefa (`custo / turnos`). Tarefas com um custo por turno muito acima da média costumam ter contexto grande demais.
 - Guarde também o modelo de cada tarefa (`$.session.model()`) e compare o custo das tarefas por modelo.
